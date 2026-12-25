@@ -32,7 +32,7 @@ Name: "gpu"; Description: "Build 3D models on this PC (needs an NVIDIA graphics 
 Name: "desktopicon"; Description: "Desktop shortcut"
 
 [Files]
-Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: ".git\*,.venv\*,.tools\*,installer_out\*,*.pyc,__pycache__\*,\setup.sh,\install.sh,\uninstall.sh,\u1-scan-studio,\docs\*"
+Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: ".git\*,.venv\*,.tools\*,installer_out\*,*.pyc,__pycache__\*,\setup.sh,\install.sh,\uninstall.sh,\u1-scan-studio,\docs\*,\setup_mac.sh,\requirements-gpu-mac.txt"
 
 [Icons]
 Name: "{group}\U1 Scan Studio"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\app\icon.ico"

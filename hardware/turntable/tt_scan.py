@@ -11,6 +11,7 @@ Safety: every XY travel at Z >= obj_h + 10 (default 55); the nozzle goes low onl
 whose toolhead footprint stays outside the object zone; a stroke needs a pocket within 2 deg of the drive point and is
 checked afterwards (15 +- 1 deg); Z0 = the disc top (homing probed it)."""
 import os, sys, json, time, glob, subprocess, urllib.request
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOLS = os.path.join(HERE, "..", "..", "tools")
 sys.path.insert(0, HERE); sys.path.insert(0, TOOLS)

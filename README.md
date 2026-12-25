@@ -7,7 +7,7 @@ by itself or where you mark it.
 
 No extra hardware: no motor, no electronics. Just the printer, two printed parts and a PC.
 
-Windows 10/11, 64-bit, Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar), or macOS on Apple Silicon.
+Windows 10/11, 64-bit, Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar), or macOS on Apple Silicon (from git).
 
 **Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB), **on Linux also an AMD Radeon card**
 (ROCm), **or a Mac with Apple Silicon.** Without any of these, it can run on a rented graphics card in the cloud (optional).
@@ -188,7 +188,8 @@ computer. It is off by default and works on Windows, Linux and macOS.
 
 ## The turntable on its own
 
-The print files are also available without the app: download
+The print files are also available without the app: get them on
+[Snapmaker Space](https://space.snapmaker.com/en/model/63600-3d-scanning-turntable-for-the-u1-u1-scan-studio), download
 [U1ScanStudio-turntable-kit.zip](https://github.com/dlvkz/u1-scan-studio/releases/latest/download/U1ScanStudio-turntable-kit.zip)
 (a Snapmaker Orca project for the U1 and the STLs), or find them in [`app/turntable_kit`](app/turntable_kit). Print the
 disc in black and white PLA (about 5 h 15 min) and the base in white (about 1 h 40 min), with no supports. Matte filament
@@ -221,7 +222,8 @@ On the **Scan** page:
 3. Pick a detail level.
 4. Start.
 
-While a model is built, **Jobs** shows the step, a progress bar and the time left, for cloud builds too.
+While a model is built, **Jobs** and the scan's card in **My scans** show the step, a progress bar and the time left, for
+cloud builds too.
 
 Recent scans and **My scans** show the results. **Delete** in a scan's page removes the whole scan with its photos; the
 **Delete** next to a model under *Versions* removes only that model. Both ask first and cannot be undone. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
@@ -252,11 +254,26 @@ as 3MF files too.
 
 *The jointed figure opened with **Open in Orca (4 colors)** and sliced: white, light grey, grey and the blue head.*
 
+### Repairing a model
+
+No photo shows an object from below, so between the legs or under the belly the build has to guess and can leave thin
+walls or hollows. The app repairs them in two ways, both above the model in the scan's page:
+
+- **Automatically: Repair**, also at the end of every build. It finds the places near the plate that no photo could see,
+  removes thin walls and fills hollows. What the camera saw stays as it is.
+- **By hand: Paint.** Drag on the 3D model to mark a place, drag beside it to turn the view. Only there, thin bits are
+  removed, small gaps and hollows closed, and the surface smoothed.
+
+The result is a model of its own, and the files and Orca use it from then on. The one before stays in the model menu and
+comes back when you delete the repaired one.
+
 **Safety:** the app homes and moves the printer. Keep the bed centre empty when it asks you to, and keep hands
 out of the printer while it moves. **E-STOP** (top right) stops the printer at once.
 
 **Updates:** once a day the app asks GitHub for the latest release. When there is a newer one, a small **Update** chip
-appears in the header; it opens the release page, and × hides it until the next version.
+appears in the header, and × hides it until the next version. Click it to install the update: the app downloads it,
+checks it against the release, closes, installs it and opens again; your scans and settings are kept (from 1.2.0 on,
+in the Windows and Linux installs; the Mac app and git folders open the release page instead).
 
 ## Moving scans between PCs
 
@@ -289,7 +306,9 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
   the program folder).
 - **Linux: snapshots instead of live video:** the app window on Linux cannot play the printer's H.264 video, so the
   Scan page shows snapshots, 2 per second. For live video, open `http://127.0.0.1:8765` in Chrome or Brave while
-  the app runs.
+  the app runs (if another program uses port 8765, the app takes the next free one: 8766, ...; `desktop.log` names it).
+- **The window shows `{"detail":"Not Found"}` or another program's page (1.1.1 and older):** another program on the
+  PC uses port 8765. From 1.2.0 the app takes the next free port by itself.
 - **Linux: the window does not open:** run `u1-scan-studio` in a terminal to see why. Usually a system library is
   missing; `./setup.sh` in the program folder names them. Symbols such as ✋ need an emoji font
   (Ubuntu: `fonts-noto-color-emoji`).
@@ -301,6 +320,8 @@ GPL-3.0 (see [LICENSE](LICENSE)). The app uses pymeshlab and, on Linux, PyQt6, b
 
 ## Credits
 
+- nightmare-rg: the macOS version, model repair, STL for CAD, deleting scans, job progress, and model-building
+  and scanning improvements ([#3](https://github.com/dlvkz/u1-scan-studio/pull/3)).
 - [NeuS](https://lingjie0206.github.io/papers/NeuS/) (Wang et al., 2021): the idea behind the surface reconstruction;
   the implementation here is written for this project.
 - [OpenCV](https://opencv.org/) (ArUco markers, camera model), [PyTorch](https://pytorch.org/),

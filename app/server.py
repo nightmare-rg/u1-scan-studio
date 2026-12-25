@@ -10,6 +10,7 @@
   live logs; a scan stops only between strokes (STOP file), processing is terminated (its own process tree only).
 Printer motion only ever comes from the existing tools (their safety checks); the app has no jog/home buttons."""
 import os, sys, json, time, glob, threading, subprocess, collections, urllib.request, urllib.parse, re, shutil
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np, cv2
 from fastapi import FastAPI, Request, HTTPException, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -179,7 +180,7 @@ def version_get():
         threading.Thread(target=_upd_check, daemon=True).start()
     newer = bool(latest) and _vtuple(latest) > _vtuple(VERSION)
     return dict(version=VERSION, latest=latest or None, url=d.get("url") if newer else None,
-                update=newer and d.get("dismissed") != latest)
+                update=newer and d.get("dismissed") != latest, install=_install_mode())
 
 @app.post("/api/version/dismiss")
 def version_dismiss():
@@ -192,6 +193,99 @@ def version_open():
     d = _upd_load(); url = d.get("url") or f"https://github.com/{REPO}/releases/latest"
     if not url.startswith(f"https://github.com/{REPO}/"): raise HTTPException(400, "unexpected release URL")
     show_folder(url); return dict(msg="opened the release page")
+
+# ---------------------------------------------------------------- installing an update from the app
+# 2026-12-24 user: "the update button still only opens the github releases? could it run the install right away
+# instead?": an installed copy downloads the latest release's own package for this system from GitHub (sha256 checked
+# against the digest GitHub lists for the file), starts its installer and closes; the installer opens the app again.
+#   Windows (installed by the setup.exe: Inno's uninstaller sits in the program folder): the setup.exe runs /SILENT,
+#     keeps the folder and the options chosen before, and its last step starts the app (setup.bat first, as after any
+#     install: new packages are added).
+#   Linux (installed by install.sh, not a git folder): the tar is unpacked and its install.sh runs over this folder
+#     (keeps the Python environment; model building stays as it was), then the app starts again.
+#   Anything else (a git checkout, the Mac app built from git): the release page, as before.
+# Logs: <data>/updates/install.log. U1_UPDATE_API / U1_UPDATE_DL / U1_UPDATE_MODE: testing only.
+UPD_DIR = os.path.join(u1paths.DATA, "updates"); UPD_STATE = {}
+UPD_API = os.environ.get("U1_UPDATE_API") or f"https://api.github.com/repos/{REPO}/releases/latest"
+UPD_DL = os.environ.get("U1_UPDATE_DL") or f"https://github.com/{REPO}/releases/download/"
+
+def _install_mode():
+    """how this copy installs an update: "windows", "linux" or None (open the release page)"""
+    if "U1_UPDATE_MODE" in os.environ: return os.environ["U1_UPDATE_MODE"] or None
+    r = u1paths.ROOT
+    if os.name == "nt" and os.path.isfile(os.path.join(r, "unins000.exe")): return "windows"
+    if sys.platform.startswith("linux") and os.path.isfile(os.path.join(r, "install.sh")) and os.path.isfile(os.path.join(r, "u1-scan-studio")) \
+            and not os.path.isdir(os.path.join(r, ".git")): return "linux"
+    return None
+
+def _upd_asset(mode):
+    """the latest release's package for this system, asked fresh: (version, url, size, sha256 or None)"""
+    ua = {"Accept": "application/vnd.github+json", "User-Agent": f"U1-Scan-Studio/{VERSION}"}
+    r = json.load(urllib.request.urlopen(urllib.request.Request(UPD_API, headers=ua), timeout=10))
+    ver = str(r.get("tag_name") or "").lstrip("vV")
+    want = f"U1ScanStudio-{ver}-setup.exe" if mode == "windows" else f"U1ScanStudio-{ver}-linux-x86_64.tar.gz"
+    for a in r.get("assets") or []:
+        if a.get("name") != want: continue
+        url = str(a.get("browser_download_url") or "")
+        if not url.startswith(UPD_DL): raise RuntimeError("unexpected download address")
+        dg = str(a.get("digest") or "")
+        return ver, url, int(a.get("size") or 0), dg[7:].lower() if dg.startswith("sha256:") else None
+    raise RuntimeError(f"v{ver} has no {want} to download: get it from the release page")
+
+def _upd_run(mode):
+    import hashlib, importlib.util
+    part = None
+    try:
+        ver, url, size, sha = _upd_asset(mode)
+        if _vtuple(ver) <= _vtuple(VERSION): raise RuntimeError(f"v{ver} is not newer than this v{VERSION}")
+        os.makedirs(UPD_DIR, exist_ok=True)
+        for f in glob.glob(os.path.join(UPD_DIR, "U1ScanStudio-*")): os.remove(f)   # earlier downloads
+        dst = os.path.join(UPD_DIR, url.rsplit("/", 1)[1]); part = dst + ".part"; h = hashlib.sha256()
+        UPD_STATE.update(phase="download", version=ver, got=0, total=size)
+        rq = urllib.request.Request(url, headers={"User-Agent": f"U1-Scan-Studio/{VERSION}"})
+        with urllib.request.urlopen(rq, timeout=30) as r, open(part, "wb") as f:
+            while True:
+                b = r.read(1 << 20)
+                if not b: break
+                f.write(b); h.update(b); UPD_STATE["got"] += len(b)
+        if size and UPD_STATE["got"] != size: raise RuntimeError("the download stopped early: try again")
+        if sha and h.hexdigest() != sha: raise RuntimeError("the download does not match the release (checksum): try again")
+        os.replace(part, dst); part = None
+        if any(j.running() for j in JOBS.values()): raise RuntimeError("a job started meanwhile: install when it has finished")
+        log = os.path.join(UPD_DIR, "install.log"); UPD_STATE.update(phase="install")
+        if mode == "windows":
+            # a hidden PowerShell waits until this app has closed, so the installer never replaces files still in use
+            env = dict(os.environ, U1_UPD_EXE=dst, U1_UPD_LOG=log)
+            ps = (f"Wait-Process -Id {os.getpid()} -Timeout 120 -ErrorAction SilentlyContinue; "
+                  "& $env:U1_UPD_EXE /SILENT /SUPPRESSMSGBOXES /NORESTART \"/LOG=$env:U1_UPD_LOG\"")
+            subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps], env=env, close_fds=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:
+            gpu = "yes" if importlib.util.find_spec("torch") else "no"   # as it was: no new 3 GB download, none dropped
+            sh = ('sleep 2; d=$(mktemp -d) && tar -xzf "$1" -C "$d" && bash "$d"/*/install.sh --prefix "$2" --gpu "$3" --no-shortcut; '
+                  'rm -rf "$d"; exec "$2/u1-scan-studio"')
+            subprocess.Popen(["bash", "-c", sh, "u1-update", dst, u1paths.ROOT, gpu], stdin=subprocess.DEVNULL,
+                             stdout=open(log, "w"), stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+        threading.Timer(1.0, lambda: os._exit(0)).start()   # the installer replaces this program: close the app (the page sees "install" first)
+    except Exception as e:
+        if part:
+            try: os.remove(part)
+            except Exception: pass
+        UPD_STATE.update(phase="error", msg=str(e)[:300])
+
+@app.post("/api/version/install")
+def version_install():
+    mode = _install_mode()
+    if not mode: raise HTTPException(400, "this copy updates from the release page")
+    if UPD_STATE.get("phase") in ("download", "install"): return dict(UPD_STATE)
+    busy = [j for j in JOBS.values() if j.running()]
+    if busy: raise HTTPException(409, f"a {busy[0].kind} job is running: install the update when it has finished")
+    UPD_STATE.clear(); UPD_STATE.update(phase="download", got=0, total=0)
+    threading.Thread(target=_upd_run, args=(mode,), daemon=True).start(); return dict(UPD_STATE)
+
+@app.get("/api/version/install")
+def version_install_state():
+    return dict(UPD_STATE)
 
 @app.get("/api/printer")
 def printer_get():

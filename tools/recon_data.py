@@ -16,6 +16,7 @@ Labels: 1 object / 0 background / 255 unknown (silhouette vs the background; unk
 >= 250 (blown out: no colour loss). Pixel budget: frames keep at most budget / n_frames ROI pixels (random).
 usage (normally called by surface_recon.py): python recon_data.py <root> <out.pt> [--budget 150e6]"""
 import os, sys, json, glob
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np, cv2, torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import cam
 from carve_multi import Station, par, HERE, pockets, tt_shade, match_gain, DARK_T

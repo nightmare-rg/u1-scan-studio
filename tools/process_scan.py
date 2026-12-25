@@ -19,9 +19,11 @@ sets the carve voxel, the pixel budget, the training length, the mesh resolution
 Progress lines start with "## " (the app shows them as the step); process.json gets the timing of every step.
 --build-only (2026-11-23): only the station build (CPU: layout + backgrounds into the scan folder), e.g. before
 exporting a scan to build it on a PC with an NVIDIA GPU (the other PC then needs no background library).
-usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--resume] [--dark auto|on|off]
---dark: a black object in front of the black chassis loses parts without this; auto looks at the rough shape (is_dark)"""
+usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--resume] [--dark auto|on|off] [--no-repair]
+--dark: a black object in front of the black chassis loses parts without this; auto looks at the rough shape (is_dark)
+--no-repair (or U1_NO_REPAIR=1): step 6 is skipped (benchmarks against builds before the repair step)"""
 import os, sys, json, subprocess, time
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 PY = os.path.join(HERE, "..", ".venv_recon", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")))
@@ -197,6 +199,7 @@ def main():
     timed("trim", [PY, "-u", "trim_base.py", root, "--zlow", "0", "--z", "-1", "--out", od])
     pj = os.path.join(root, "process.json"); mins = lambda: round((time.time() - t0) / 60, 1)
     summary.update(final=od, minutes=mins()); json.dump(summary, open(pj, "w"), indent=1)
+    if "--no-repair" in a or os.environ.get("U1_NO_REPAIR") == "1": print(f"## done: {od} in {summary['minutes']} min ({detail}, not repaired)", flush=True); return
     print("## step: repair", flush=True); t = time.time()
     try: run([sys.executable, "-u", "repair_mesh.py", root, "--src", od], env, steps=False)   # makes the repaired model "final"
     except SystemExit as e: print(f"## not repaired, the model stays as it is: {e}", flush=True)

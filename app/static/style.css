@@ -69,6 +69,12 @@ main { height: calc(100% - 48px); }
 .scan-card:hover { border-color: var(--accent); }
 .scan-card .thumb { aspect-ratio: 16/9; background: #000 center/cover no-repeat; }
 .scan-card .meta { padding: 8px 10px; }
+/* the build bar sits over the bottom of the picture: the card keeps its height, so the row does not grow (2026-12-24) */
+.scan-card .thumb { position: relative; }
+.scan-card .cardrun { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 8px; background: rgba(12, 11, 10, .82); }
+.scan-card .cardrun:empty { display: none; }
+.scan-card .cardrun .bar { height: 6px; margin: 6px 0 3px; }
+.scan-card .cardrun .runmeta { margin: 0 0 5px; font-size: 12px; }
 .scan-card .meta b { display: block; }
 .detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .detail-head h2 { margin: 0; font-size: 18px; }

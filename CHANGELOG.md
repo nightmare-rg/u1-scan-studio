@@ -4,6 +4,11 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 
 ## Unreleased
 
+Includes U1 Scan Studio [1.2.1](https://github.com/dlvkz/u1-scan-studio/releases/tag/v1.2.1): scans no longer crash or freeze
+on Windows, updates install from the app (Windows installer and Linux package), the port check, the build bar on the scan
+cards, `--no-repair`. What that version has from this fork is listed here too; cloud builds, dark objects and the color
+changes are only in this fork.
+
 ### Added
 
 - **macOS on Apple Silicon** (macOS 14 or newer). `setup_mac.sh` sets everything up and makes `dist/U1 Scan Studio.app`.

@@ -5,6 +5,7 @@ see it, or if it lies below the plate in that station (the object rests on the p
 station that sees it most head-on and unoccluded (depth buffer).
 usage: python carve_multi.py <root> [--voxel 0.6] [--dil 5] [--empty <empty_plate_dir>] [--stations 0,1,2] [--diff 28]"""
 import os, sys, json, glob
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np, cv2
 sys.path.insert(0, os.path.dirname(__file__)); import cam
 from scipy.ndimage import label, binary_closing

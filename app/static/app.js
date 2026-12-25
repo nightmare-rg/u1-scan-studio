@@ -23,8 +23,8 @@ function ask({ title, text = "", ok = "OK", cancel = "Cancel", kind = "" }) {
     okB.className = kind === "danger" ? "danger" : kind === "warn" ? "warnbtn" : "primary";
     const done = (v) => { dlg.close(); okB.onclick = noB.onclick = dlg.oncancel = dlg.onclick = null; res(v); };
     okB.onclick = () => done(true); noB.onclick = () => done(false);
-    dlg.oncancel = (e) => { e.preventDefault(); done(false); };
-    dlg.onclick = (e) => { if (e.target === dlg) done(false); };   // click on the backdrop
+    dlg.oncancel = (e) => { e.preventDefault(); done(null); };   // Esc / the backdrop: null (falsy, but not the cancel button)
+    dlg.onclick = (e) => { if (e.target === dlg) done(null); };
     dlg.showModal(); (cancel ? noB : okB).focus();
   });
 }
@@ -36,13 +36,37 @@ const store = {   // per-viewer settings (overlay layers, detail, custom values)
 const QS = new URLSearchParams(location.search);
 // version + update chip (2026-11-24 user: "notifying about updates from github releases. simple prompt, not bothersome"):
 // the server checks GitHub at most once a day; a newer release shows a small header chip until dismissed for that version
+let VER = null;
 async function checkVersion() {
   try {
-    const v = await api("/api/version"); $("#appVer").textContent = "v" + v.version;
-    if (v.update) { $("#updOpen").textContent = `Update: v${v.latest}`; $("#updChip").classList.remove("hidden"); }
+    const v = VER = await api("/api/version"); $("#appVer").textContent = "v" + v.version;
+    if (v.update) {
+      $("#updOpen").textContent = `Update: v${v.latest}`; $("#updChip").classList.remove("hidden");
+      $("#updOpen").title = v.install ? "Install the update" : "Open the release page to download it";
+    }
   } catch {}
 }
-$("#updOpen").onclick = async (e) => { e.preventDefault(); try { toast((await post("/api/version/open")).msg); } catch (err) { toast(err.message, 6000); } };
+const openRelease = async () => { try { toast((await post("/api/version/open")).msg); } catch (err) { toast(err.message, 6000); } };
+// 2026-12-24 user: "could it run the install right away instead?": an installed copy downloads and installs it itself
+// (the server checks the download against the release), then closes; the installer opens the app again
+$("#updOpen").onclick = async (e) => {
+  e.preventDefault();
+  if (!VER?.install) return openRelease();
+  const a = await ask({ title: `Install v${VER.latest}?`, ok: "Install now", cancel: "What's new",
+    text: VER.install === "windows" ? "The app downloads the update, closes, and the installer opens it again (a console window adds any new components first). Scans and settings are kept."
+      : "The app downloads the update, closes, installs it and opens again (up to a few minutes if new components are needed). Scans and settings are kept." });
+  if (a === false) return openRelease();
+  if (!a) return;
+  let st;
+  try { st = await post("/api/version/install"); } catch (err) { return toast(err.message, 8000); }
+  while (st.phase === "download") {
+    const pc = st.total ? Math.round(st.got / st.total * 100) : 0;
+    $("#updOpen").textContent = `Downloading v${VER.latest}… ${pc} %`;
+    await new Promise((r) => setTimeout(r, 700)); try { st = await api("/api/version/install"); } catch { break; }
+  }
+  if (st.phase === "install") { $("#updOpen").textContent = "Installing…"; toast("installing the update: the app closes and opens again", 10000); }
+  else { $("#updOpen").textContent = `Update: v${VER.latest}`; toast("update not installed: " + (st.msg || "no answer from the app"), 10000); }
+};
 $("#updX").onclick = async () => { $("#updChip").classList.add("hidden"); try { await post("/api/version/dismiss"); } catch {} };
 checkVersion(); setTimeout(checkVersion, 20000);   // the first start's check runs in the background: look again shortly
 
@@ -305,8 +329,8 @@ async function loadScans() {
   const list = await api("/api/scans");
   const thumb = (s) => !s.thumb ? "" : `/api/thumb/${encodeURIComponent(s.name)}?v=${Math.round(s.mtime)}`;
   $("#scanList").innerHTML = list.map((s) => `<div class="scan-card" data-name="${esc(s.name)}">
-    <div class="thumb" style="background-image:url('${thumb(s)}')"></div>
-    <div class="meta"><span class="state ${s.mesh ? "ready" : /…/.test(s.state) ? "busy" : ""}">${s.mesh ? "model ready" : esc(s.state)}</span><b>${esc(s.name)}</b><span class="dim">${s.detail ? s.detail + " · " : ""}${s.stations} views<br>${new Date((s.created || s.mtime) * 1000).toLocaleString()}</span><div class="cardrun"></div></div></div>`).join("");
+    <div class="thumb" style="background-image:url('${thumb(s)}')"><div class="cardrun"></div></div>
+    <div class="meta"><span class="state ${s.mesh ? "ready" : /…/.test(s.state) ? "busy" : ""}">${s.mesh ? "model ready" : esc(s.state)}</span><b>${esc(s.name)}</b><span class="dim">${s.detail ? s.detail + " · " : ""}${s.stations} views<br>${new Date((s.created || s.mtime) * 1000).toLocaleString()}</span></div></div>`).join("");
   padScans();
   $$(".scan-card:not(.empty)").forEach((c) => c.onclick = () => openScan(c.dataset.name));
   scanBars();
