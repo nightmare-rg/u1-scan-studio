@@ -117,8 +117,15 @@ def run(cmd, env, steps=True):
     if p.wait() != 0: raise SystemExit(f"step failed: {os.path.basename(next(c for c in cmd if c.endswith('.py')))} (exit {p.returncode})")
 
 def movement(root, od, mm_lim, deg_lim):
-    import pose_bake as P
-    cor, ctr = P.corrections(root, od); rows = []
+    try:
+        import torch; import pose_bake as P; cor, ctr = P.corrections(root, od)
+    except ImportError:   # 2026-12-25 AMD on Windows: torch only in the build environment (.venv_recon, Python 3.12)
+        r = subprocess.run([PY, "pose_bake.py", root, "--corrections", od], cwd=HERE, capture_output=True, text=True)
+        line = next((l for l in r.stdout.splitlines() if l.startswith("CORRECTIONS ")), None)
+        err = [l for l in (r.stdout + r.stderr).splitlines() if "Error" in l] or (r.stdout + r.stderr).strip().splitlines() or ["?"]
+        if line is None: raise SystemExit("reading the pose corrections failed: " + err[-1][:200])
+        j = json.loads(line[12:]); cor = {int(k): (np.array(v[0]), np.array(v[1])) for k, v in j["cor"].items()}; ctr = np.array(j["ctr"])
+    rows = []
     for k in sorted(cor):
         Rp, tp = cor[k]; ang = float(np.degrees(np.arccos(np.clip((np.trace(Rp) - 1) / 2, -1, 1))))
         p = np.r_[ctr[:2], 80.0]; dmm = float(np.linalg.norm(Rp @ (p - ctr) + ctr + tp - p))
@@ -193,7 +200,7 @@ def main():
         print(f"## result pass {p}: held-out PSNR {rep.get('heldout_psnr')}, moved stations {moved or 'none'}", flush=True)
         if not moved or p == passes: break
         print("## step: bake station corrections, re-carve", flush=True)
-        t = time.time(); run([sys.executable, "pose_bake.py", root, "--bake", od], env); run(carve, env); times[f"bake_recarve_p{p}"] = round(time.time() - t, 1)
+        t = time.time(); run([PY, "pose_bake.py", root, "--bake", od], env); run(carve, env); times[f"bake_recarve_p{p}"] = round(time.time() - t, 1)   # PY: pose_bake reads model.pt (torch; AMD on Windows: only in .venv_recon)
     print("## step: mesh", flush=True); timed("mesh", recon(od, "extract,texture,render"))
     print("## step: trim the disc", flush=True)
     timed("trim", [PY, "-u", "trim_base.py", root, "--zlow", "0", "--z", "-1", "--out", od])
@@ -201,7 +208,7 @@ def main():
     summary.update(final=od, minutes=mins()); json.dump(summary, open(pj, "w"), indent=1)
     if "--no-repair" in a or os.environ.get("U1_NO_REPAIR") == "1": print(f"## done: {od} in {summary['minutes']} min ({detail}, not repaired)", flush=True); return
     print("## step: repair", flush=True); t = time.time()
-    try: run([sys.executable, "-u", "repair_mesh.py", root, "--src", od], env, steps=False)   # makes the repaired model "final"
+    try: run([PY, "-u", "repair_mesh.py", root, "--src", od], env, steps=False)   # makes the repaired model "final"; PY: it renders with surface_recon (torch; AMD on Windows: only in .venv_recon)
     except SystemExit as e: print(f"## not repaired, the model stays as it is: {e}", flush=True)
     summary["final"] = json.load(open(pj))["final"]; times["repair"] = round(time.time() - t, 1); summary["minutes"] = mins()
     json.dump(summary, open(pj, "w"), indent=1)

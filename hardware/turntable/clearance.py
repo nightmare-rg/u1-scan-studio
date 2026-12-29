@@ -94,6 +94,24 @@ def background(pose, Z):
     if best is None: return None, None
     ref = cv2.imread(best[2]); return (ref, best[1]) if ref is not None else (None, None)
 
+# 2026-12-26 (issue #2 again, 1.2.1: "toolhead path not clear" on most turns of a centred gnome and a pill box, a few
+# to ~1100 points): the camera's auto white balance follows the object in view, so the scan photo's colours are scaled
+# per channel against the empty-disc recording. Chromaticity cancels exposure, not a change of colour balance: every
+# mid-bright grey part of the printer read as changed (clipped white and dark parts did not, as in the user's
+# pictures), and path points seen only against such parts were never verified empty. The library photo is now scaled
+# by the per-channel gain of the pixels that still match it (as carve_multi.match_gain). U1_BG_NO_GAIN=1: off (tests).
+BG_NO_GAIN = os.environ.get("U1_BG_NO_GAIN") == "1"
+def match_gain(img, ref, diff_thr=28.0):
+    """per-channel gain ref -> img from the pixels where both agree (not dark, not clipped; the object and other changes
+    drop out over 3 rounds)"""
+    s1, s0 = img[::4, ::4].reshape(-1, 3).astype(np.float32), ref[::4, ::4].reshape(-1, 3).astype(np.float32)
+    ok = lit = (s0.min(1) > 25) & (s0.max(1) < 250) & (s1.max(1) < 250); g = np.ones(3, np.float32)
+    for _ in range(3):
+        if ok.sum() < 500: break
+        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
+        ok = lit & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    return np.clip(g, 0.5, 2.0)
+
 def bg_mask(img, pose, Z):
     """object mask from the difference to the aligned empty-disc photo (same morphology as object_mask); None: no library photo"""
     ref, pr = background(pose, Z)
@@ -102,6 +120,7 @@ def bg_mask(img, pose, Z):
     dx, dy = tt_build.chassis_shift(img, ref)
     if np.hypot(dx, dy) > 12.0: dx = dy = 0.0   # an object in the chassis window (tt_build.chassis_shift_robust): no shift
     ref = tt_build.warp_disc(tt_build.shift_img(ref, dx, dy), Z, pr, pose, centred=True)
+    if not BG_NO_GAIN: ref = np.clip(ref.astype(np.float32) * match_gain(img, ref), 0, 255).astype(np.uint8)
     # COLOUR difference, not brightness: the auto exposure changes with an object in view and the light differs between
     # the empty-disc recording and the scan, locally too (cup scan: the disc front clipped white, grey in the recording),
     # so brightness differences flag the disc where the toolhead passes. The chromaticity b, g, r / (b + g + r) of the

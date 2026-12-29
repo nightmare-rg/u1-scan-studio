@@ -9,8 +9,9 @@ No extra hardware: no motor, no electronics. Just the printer, two printed parts
 
 Windows 10/11, 64-bit, Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar), or macOS on Apple Silicon (from git).
 
-**Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB), **on Linux also an AMD Radeon card**
-(ROCm), **or a Mac with Apple Silicon.** Without any of these, it can run on a rented graphics card in the cloud (optional).
+**Building the 3D model needs one of these:** an NVIDIA graphics card (CUDA; tested down to 4 GB), an AMD Radeon card
+(ROCm: on Linux, or on Windows an RX 7000 or RX 9000 series card), or a Mac with Apple Silicon.
+Without any of these, it can run on a rented graphics card in the cloud (optional).
 
 <p align="center">
   <img src="docs/media/scan_timelapse.gif" height="300" alt="The U1 camera's view during a scan, with the markers and the disc the app tracks in each photo">
@@ -115,7 +116,7 @@ the app measures the height before each scan and refuses objects that are too ta
 - **Printer:** Snapmaker U1, on the same network as the PC. Stock firmware or the extended (paxx12) firmware.
 - **Filament:** Black and white PLA for the turntable (about 245 g; other colors work, less reliably).
 - **PC for scanning:** Any Windows PC, a Linux PC as above, or a Mac with Apple Silicon.
-- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; not tested by us; your user needs to be in the `render` and `video` groups). Or a Mac with Apple Silicon (tested: M4 Pro, 48 GB). None of these: build in the cloud, or scan on this PC, then **Export** the scan and build it on a PC that has one.
+- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB; RTX 50 series cards get the CUDA 13.0 build of PyTorch and need driver 580 or newer), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; your user needs to be in the `render` and `video` groups), or on Windows 10 or 11 an AMD Radeon RX 7000 or RX 9000 series card, or the Radeon 880M/890M/8040S–8060S of a Ryzen AI processor (AMD's PyTorch for Windows; AMD graphics driver 26.2.2 or newer), or a Mac with Apple Silicon (tested by its contributor on an M4 Pro, 48 GB). None of these: build in the cloud, or scan on this PC, then **Export** the scan and build it on a PC that has one.
 - **Internet:** During setup only (about 150 MB, plus about 3 GB for model building).
 
 ### Stock or extended firmware
@@ -131,12 +132,17 @@ Both scan and build the same models.
 
 The app detects the firmware by itself.
 
+**Stock firmware with [Bespok3d](https://bespok3d.app/):** its *Camera HW Accel* plugin gives the stock firmware the same
+hardware-accelerated camera, and the app uses it by itself: live video, and with SSH on (root access on the printer) the faster
+sweeps and exposure brackets. Keep the plugin's resolution at 1080p. If the fast camera stops answering, the app switches to
+the stock snapshots and back again when it returns.
+
 ## Install
 
 Downloads are on the [Releases](https://github.com/dlvkz/u1-scan-studio/releases) page.
 
-**Windows installer:** run `U1ScanStudio-<version>-setup.exe`. No admin rights are needed. On a PC with an NVIDIA card,
-tick *Build 3D models on this PC*. The first start opens a console window that downloads the app's own Python and
+**Windows installer:** run `U1ScanStudio-<version>-setup.exe`. No admin rights are needed. On a PC with an NVIDIA card
+or a recent AMD Radeon, tick *Build 3D models on this PC*. The first start opens a console window that downloads the app's own Python and
 packages (a few minutes), then opens the app.
 
 **From git:**
@@ -270,7 +276,7 @@ comes back when you delete the repaired one.
 **Safety:** the app homes and moves the printer. Keep the bed centre empty when it asks you to, and keep hands
 out of the printer while it moves. **E-STOP** (top right) stops the printer at once.
 
-**Updates:** once a day the app asks GitHub for the latest release. When there is a newer one, a small **Update** chip
+**Updates:** when it starts, and then once an hour, the app asks GitHub for the latest release. When there is a newer one, a small **Update** chip
 appears in the header, and × hides it until the next version. Click it to install the update: the app downloads it,
 checks it against the release, closes, installs it and opens again; your scans and settings are kept (from 1.2.0 on,
 in the Windows and Linux installs; the Mac app and git folders open the release page instead).
@@ -301,14 +307,19 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
   off changes the photos the object is compared with.
 - **Camera not answering (stock firmware):** open the camera once on the printer's screen or in the Snapmaker app,
   then try again.
-- **Build button says it needs an NVIDIA graphics card:** export the scan and build it elsewhere, or choose *Build on > Cloud*. If the PC does
-  have an NVIDIA card (or an AMD card on Linux), run *Repair or add model building* from the Start menu (Linux: `./setup.sh --gpu yes` in
+- **Build button says it needs an NVIDIA or AMD Radeon graphics card:** export the scan and build it elsewhere, or choose *Build on > Cloud*. If the PC does
+  have one, run *Repair or add model building* from the Start menu (Linux: `./setup.sh --gpu yes` in
   the program folder).
+- **Windows, AMD card: "AMD's PyTorch does not see the graphics card":** update the AMD graphics driver (AMD Software:
+  Adrenalin Edition 26.2.2 or newer), restart the PC, then run *Repair or add model building* from the Start menu.
+- **NVIDIA RTX 50 series card: "the installed PyTorch cannot run on" the card:** setup installs the CUDA 13.0 build of
+  PyTorch for these cards; it needs NVIDIA driver 580 or newer. Update the driver, then run *Repair or add model
+  building* from the Start menu (Linux: `./setup.sh --gpu yes`).
+- **Copying a log:** select the text in the log, or use **Copy log** (Jobs page, or Show log on the Scan page). Each
+  scan folder also keeps its logs (`app_scan_….log`, `app_process_….log`; My scans > the scan > Show folder).
 - **Linux: snapshots instead of live video:** the app window on Linux cannot play the printer's H.264 video, so the
   Scan page shows snapshots, 2 per second. For live video, open `http://127.0.0.1:8765` in Chrome or Brave while
   the app runs (if another program uses port 8765, the app takes the next free one: 8766, ...; `desktop.log` names it).
-- **The window shows `{"detail":"Not Found"}` or another program's page (1.1.1 and older):** another program on the
-  PC uses port 8765. From 1.2.0 the app takes the next free port by itself.
 - **Linux: the window does not open:** run `u1-scan-studio` in a terminal to see why. Usually a system library is
   missing; `./setup.sh` in the program folder names them. Symbols such as ✋ need an emoji font
   (Ubuntu: `fonts-noto-color-emoji`).

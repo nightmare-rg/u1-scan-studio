@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# U1 Scan Studio setup (macOS, Apple Silicon): a private Python 3.10 environment in .venv, the packages including
+# U1 Scan Studio setup (macOS, Apple Silicon): a private Python 3.11 environment in .venv, the packages including
 # model building on the Mac's GPU, and "dist/U1 Scan Studio.app". The app starts the code in THIS folder: after moving
 # the folder, delete .venv and run this again. Needs uv (brew install uv).
 set -euo pipefail
@@ -7,7 +7,10 @@ APP="$(cd "$(dirname "$0")" && pwd)"; cd "$APP"
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This setup is for Macs with Apple Silicon (this is $(uname -sm))."; exit 1; }
 command -v uv >/dev/null || { echo "uv is missing: brew install uv"; exit 1; }
 PY="$APP/.venv/bin/python"
-[ -x "$PY" ] || uv venv .venv --python 3.10 --managed-python
+# 2026-12-28 (issue #9): 3.11, not 3.10 as on Windows and Linux: the newest PyObjC (the app window) for 3.10 is 12.2.2,
+# and the window did not open on macOS 27 until the reporter switched to 3.11 (PyObjC 13). An older .venv is replaced
+[ -x "$PY" ] && ! "$PY" -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))" 2>/dev/null && { echo "Replacing the Python $("$PY" -c "import sys; print(sys.version.split()[0])" 2>/dev/null) environment with 3.11"; rm -rf .venv; }
+[ -x "$PY" ] || uv venv .venv --python 3.11 --managed-python
 uv pip install --python "$PY" -r requirements.txt -r requirements-gpu-mac.txt -r requirements-cloud.txt
 "$PY" tools/gpu.py
 

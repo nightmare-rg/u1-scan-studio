@@ -15,6 +15,13 @@ import numpy as np, cv2
 from fastapi import FastAPI, Request, HTTPException, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+import mimetypes
+# 2026-12-28 (issue #10): Python takes file types from the Windows registry, where some programs set .js to text/plain;
+# the window then refuses app.js (a module script) and the app hangs at start. The types of what the app serves, fixed
+for _t, _e in (("text/javascript", ".js"), ("text/javascript", ".mjs"), ("text/css", ".css"), ("text/html", ".html"),
+               ("image/svg+xml", ".svg"), ("image/png", ".png"), ("application/json", ".json"),
+               ("video/mp4", ".mp4"), ("video/webm", ".webm")):
+    mimetypes.add_type(_t, _e)
 
 APP = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(APP, ".."))
 TOOLS = os.path.join(ROOT, "tools"); TT = os.path.join(ROOT, "hardware", "turntable")
@@ -60,12 +67,14 @@ def _poll():
                       filename=r["print_stats"].get("filename") or "", progress=round((r.get("virtual_sdcard") or {}).get("progress", 0), 4),
                       print_duration=round(r["print_stats"].get("print_duration") or 0))
             globals().get("kit_watch", lambda _s: None)(st)   # defined further down (the poll thread starts first)
-            if st["print_state"] in ("printing", "paused") or CAMERA.get("mode") != "extended": STATUS.pop("camera", None)
-            elif time.time() - tcam > 5:
+            if st["print_state"] in ("printing", "paused") or not CAMERA.get("control"): STATUS.pop("camera", None)
+            elif time.time() - tcam > (30 if u1io.control_via() == "ssh" else 5):   # over SSH: v4l2-ctl on the printer, less often
                 try: STATUS["camera"] = cc.get(["exposure", "analogue_gain"]); tcam = time.time()
                 except Exception: pass
             STATUS.update(st); STATUS.pop("err", None); STATUS.pop("setup", None); STATUS.pop("pending", None)
             if not CAMERA.get("mode") and time.time() - CAMERA.get("t", 0) > 20: threading.Thread(target=camera_detect, daemon=True).start()
+            elif st["print_state"] not in ("printing", "paused") and not CAMERA["busy"] and time.time() - CAMERA.get("rt", 0) > (60 if CAMERA.get("mode") == "stock" else 30):
+                CAMERA["rt"] = time.time(); threading.Thread(target=camera_recheck, daemon=True).start()
             if st["homed"] != "xyz": HOMED_TT[0] = 0.0
         except Exception as e:
             # 2026-11-23 user: "it first said x isnt answering before going to connected. wait a bit before claiming not
@@ -80,31 +89,44 @@ def _poll():
 # Printer-side recording (capture_local_step.py, the default sweep: 30 fps on the printer, frames fetched over SSH)
 # needs the extended firmware's capture socket AND an SSH login (root / snapmaker by default, U1_SSH_USER/U1_SSH_PASS);
 # without either, sweeps take HTTP snapshots (capture_step_sweep.py): slower, any firmware.
-CAMERA = dict(mode=None, t=0.0, busy=False, local_rec=False)
+# 2026-12-26 (GitHub PR #7, martinhofigueiredo; ported by hand): Bespok3d's Camera HW Accel plugin serves the extended
+# firmware's /webcam and capture socket on the STOCK firmware, but no /webcam/control. The app picks the best path by
+# itself (user: "it shouldnt be a camera setting in setup. it should pick the best option available, and fall back to
+# stock if fast doesnt work at some point, and go to fast when available"): fast = a 1080p picture at /webcam
+# (u1io.fast_ok); the exposure control is found separately (CAMERA["control"], u1io.has_control: /webcam/control or
+# v4l2-ctl over SSH). camera_recheck (idle, every 30 s on fast, 60 s on stock) switches; so does u1io.snapshot in every
+# program that takes pictures, scans included.
+CAMERA = dict(mode=None, t=0.0, busy=False, local_rec=False, control=False, rt=0.0)
 def ssh_ok():
     try:
-        import paramiko
-        c = paramiko.SSHClient(); c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        c.connect(u1io.HOST.split("//")[-1].split(":")[0], username=os.environ.get("U1_SSH_USER", "root"), password=os.environ.get("U1_SSH_PASS", "snapmaker"),
-                  timeout=6, allow_agent=False, look_for_keys=False, banner_timeout=6, auth_timeout=6)
-        _, o, _ = c.exec_command("test -S /tmp/capture-mipi-mjpeg.sock && echo yes", timeout=6); ok = o.read().strip() == b"yes"; c.close(); return ok
+        c = u1io.ssh_connect(timeout=6)
+        _, o, _ = c.exec_command("test -S /tmp/capture-mipi-mjpeg.sock && echo yes", timeout=6); ok = o.read().strip() == b"yes"
+        if ok: c.open_sftp().close()   # the recorder is copied over and its frames fetched by SFTP: not every SSH server has it
+        c.close(); return ok
     except Exception: return False
 def camera_detect():
     if CAMERA["busy"] or not u1io.HOST: return
     CAMERA["busy"] = True
     try:
-        forced = u1paths.settings().get("camera_mode") or ""
-        m = forced if forced in ("extended", "stock") else u1io.detect_camera()
-        CAMERA.update(mode=m, t=time.time(), local_rec=bool(m == "extended" and ssh_ok())); u1io.CAMERA_MODE = m or ""
-        if m: os.environ["U1_CAMERA_MODE"] = m
-        else: os.environ.pop("U1_CAMERA_MODE", None)
+        m = u1io.detect_camera(); u1io.set_mode(m)
+        CAMERA.update(mode=m, t=time.time(), local_rec=bool(m == "extended" and ssh_ok()), control=bool(m and u1io.has_control()))
     finally: CAMERA["busy"] = False
+
+def camera_recheck():
+    """the camera path still the best one? (the poll thread, idle only) fast: /webcam still answers (stock firmware 2.0.0
+    serves it only while its camera service is awake: woken once before giving up); stock: has fast come (back)?
+    A switch re-runs the whole detection (SSH recording, exposure control). Also picks up a switch u1io.snapshot made."""
+    if CAMERA["busy"] or not u1io.HOST or any(j.running() and j.printer for j in JOBS.values()): return
+    m = CAMERA.get("mode")
+    if u1io.CAMERA_MODE and u1io.CAMERA_MODE != m: return camera_detect()   # this app's own pictures switched
+    if m == "extended" and not u1io.fast_ok() and not (u1io.stock_wake(force=True) and u1io.fast_ok()): return camera_detect()
+    if m == "stock" and u1io.fast_ok(3): return camera_detect()
 
 PENDING_UNTIL = [time.time() + 15]   # set_host / the app's start: "connecting" until the first answer, at most 15 s
 u1io.AUTO_LIGHT = True   # every camera picture the app takes: the chamber light on first (u1io.light_on)
 def set_host(h):
     u1io._light[0] = 0.0; u1io.HOST = h; os.environ["U1_HOST"] = h; u1io.CAMERA_MODE = ""; os.environ.pop("U1_CAMERA_MODE", None)
-    CAMERA.update(mode=None, t=0.0); STATUS.clear(); STATUS.update(ok=False, err="connecting", pending=True, t=time.time())
+    CAMERA.update(mode=None, t=0.0, local_rec=False, control=False); STATUS.clear(); STATUS.update(ok=False, err="connecting", pending=True, t=time.time())
     PENDING_UNTIL[0] = time.time() + 15
 
 def _get_json(url, timeout=3):
@@ -137,11 +159,15 @@ def _norm_host(h):
 
 # ---------------------------------------------------------------- version + update check
 # 2026-11-24 user: "add versioning to the app. notifying about updates from github releases. simple prompt, not
-# bothersome": GitHub's latest release, asked at most once a day in the background (no data sent beyond a plain request
+# bothersome": GitHub's latest release, asked in the background (no data sent beyond a plain request
 # with a generic User-Agent); a failed check (offline, no release yet) stays silent. The header shows a small chip
 # until the user dismisses that version (remembered in <data>/update.json). U1_NO_UPDATE_CHECK=1 turns it off.
+# 2026-12-28 user: "once every time the app is started, and then every hour" (was: at most once a day, so a release
+# could take a day or more to show): the first ask after the app starts checks, then one check an hour (GitHub allows 60
+# an hour without a login); the window asks the server every 10 minutes.
 from version import VERSION, REPO
-UPD_FILE = os.path.join(u1paths.DATA, "update.json"); UPD_LOCK = threading.Lock(); UPD_DAY = 24 * 3600
+UPD_FILE = os.path.join(u1paths.DATA, "update.json"); UPD_LOCK = threading.Lock(); UPD_EVERY = 3600; UPD_RAN = [False]
+def _upd_due(d): return not UPD_RAN[0] or time.time() - d.get("checked", 0) >= UPD_EVERY
 
 def _vtuple(v):
     """'v0.10.2' -> (0, 10, 2); anything unparseable sorts lowest"""
@@ -161,8 +187,8 @@ def _upd_save(d):
 def _upd_check():
     with UPD_LOCK:
         d = _upd_load()
-        if time.time() - d.get("checked", 0) < UPD_DAY: return
-        d["checked"] = time.time(); _upd_save(d)   # once a day, even when the check fails
+        if not _upd_due(d): return
+        UPD_RAN[0] = True; d["checked"] = time.time(); _upd_save(d)   # once an hour, even when the check fails
     try:
         rq = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
                                     headers={"Accept": "application/vnd.github+json", "User-Agent": f"U1-Scan-Studio/{VERSION}"})
@@ -176,7 +202,7 @@ def _upd_check():
 @app.get("/api/version")
 def version_get():
     d = _upd_load(); latest = d.get("latest") or ""
-    if not os.environ.get("U1_NO_UPDATE_CHECK") and time.time() - d.get("checked", 0) >= UPD_DAY:
+    if not os.environ.get("U1_NO_UPDATE_CHECK") and _upd_due(d):
         threading.Thread(target=_upd_check, daemon=True).start()
     newer = bool(latest) and _vtuple(latest) > _vtuple(VERSION)
     return dict(version=VERSION, latest=latest or None, url=d.get("url") if newer else None,
@@ -292,7 +318,7 @@ def printer_get():
     """the configured printer and what the app found there"""
     h = u1io.HOST
     return dict(host=h, configured=bool(h), camera=CAMERA.get("mode"), camera_checked=CAMERA.get("t", 0) > 0, local_rec=CAMERA.get("local_rec"),
-                status_ok=bool(STATUS.get("ok")), data_dir=u1paths.DATA)
+                camera_control=CAMERA.get("control"), status_ok=bool(STATUS.get("ok")), data_dir=u1paths.DATA)
 
 @app.post("/api/printer/check")
 def printer_check(b: dict = Body(default={})):
@@ -967,7 +993,7 @@ def repair_cmd(root, o):
     """tools/repair_mesh.py on one model; o["marks"]: painted places [[x, y, z, radius mm], ...], none: automatic"""
     src = str(o.get("src") or final_dir(root) or "")
     if not any(r["dir"] == src and "mesh_clean.ply" in r["meshes"] for r in recon_dirs(root)): raise HTTPException(404, "no such model")
-    cmd = [PY, "-u", os.path.join(TOOLS, "repair_mesh.py"), root, "--src", src]
+    cmd = [recon_python(), "-u", os.path.join(TOOLS, "repair_mesh.py"), root, "--src", src]   # 2026-12-25: renders with surface_recon (torch: AMD on Windows only in .venv_recon)
     if o.get("marks"):
         try: M = np.array(o["marks"], float)
         except (ValueError, TypeError): raise HTTPException(400, "bad marks")
@@ -1503,7 +1529,8 @@ def model_folder(name):
         json.dump(key, open(mark, "w"))
     return md
 
-# ------------------------------------------------------------------ building needs an NVIDIA GPU (2026-11-23); Linux: or AMD with ROCm (2026-12-23)
+# ------------------------------------------------------------------ building needs an NVIDIA GPU (2026-11-23); Linux: or AMD with ROCm (2026-12-23);
+# Windows: or a recent AMD Radeon (2026-12-25, Windows 10 too since 2026-12-26; AMD's PyTorch in a Python 3.12 .venv_recon, packaging/setup.ps1)
 # user: on PCs without one, "scan only, build elsewhere": scans work anywhere; Build checks the GPU first, and a scan
 # can be exported (station build on the CPU + zip, tools/export_scan.py) and imported on a PC that has one.
 GPU = dict(checked=False, ok=False, name="", why="checking")
@@ -1512,18 +1539,25 @@ def recon_python():
     return p if os.path.exists(p) else PY
 def gpu_check():
     if os.environ.get("U1_TEST_NO_GPU"):   # tests: the no-GPU path on a PC that has one
-        GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found", checked=True); return
+        GPU.update(ok=False, why="no NVIDIA or AMD graphics card found", checked=True); return
     try:
         r = subprocess.run([recon_python(), "-c", "import sys, runpy\nrunpy.run_path(sys.argv[1], run_name='__main__')\nimport skimage, trimesh, pymeshlab\nprint('LIBS ok')\nimport triton\nprint('TRITON ok')", os.path.join(TOOLS, "gpu.py")],
                            capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = r.stdout + r.stderr; name = next((l[4:].strip() for l in out.splitlines() if l.startswith("GPU ")), "")
         if "No module named 'torch'" in out:   # no PyTorch: no NVIDIA card, or installed without model building
             nv = sys.platform == "darwin" or shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")) \
-                 or (sys.platform.startswith("linux") and os.path.exists("/dev/kfd"))   # Linux: an AMD card with ROCm (setup.sh, issue #5)
+                 or (sys.platform.startswith("linux") and os.path.exists("/dev/kfd")) \
+                 or (os.name == "nt" and bool(glob.glob(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "amdhip64*.dll"))))   # Linux: an AMD card with ROCm (setup.sh, issue #5); Windows: AMD's driver brings the HIP runtime
             GPU.update(ok=False, why=("model building is not installed on this PC: Start menu > U1 Scan Studio > Repair or add model building" if os.name == "nt"
                                       else "model building is not installed on this PC: run " + ("./setup_mac.sh" if sys.platform == "darwin" else "./setup.sh --gpu yes") + " in the app folder") if nv
-                       else "no NVIDIA graphics card found" + ("" if os.name == "nt" else " (or AMD card with ROCm)"))
-        elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found" + (" (or AMD card with ROCm)" if sys.platform.startswith("linux") else ""))
+                       else "no NVIDIA graphics card found" + (" (or a recent AMD Radeon)" if os.name == "nt" else "" if sys.platform == "darwin" else " (or AMD card with ROCm)"))
+        elif name in ("", "-") and "\nHIP " in "\n" + out and os.name == "nt":   # AMD's PyTorch is installed but does not see the card
+            GPU.update(ok=False, why="AMD's PyTorch does not see the graphics card: update the AMD driver (AMD Software: Adrenalin Edition 26.2.2 or newer) and restart the PC")
+        elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found" + (" (or AMD card with ROCm)" if sys.platform.startswith("linux") else " (or a recent AMD Radeon)" if os.name == "nt" else ""))
+        elif "\nNOKERNEL " in "\n" + out:   # 2026-12-27 (issue #8): this PyTorch has no kernels for the card (CUDA 12.6 build on an RTX 5090)
+            fix = ("use Start menu > U1 Scan Studio > Repair or add model building" if os.name == "nt" else "run ./setup.sh --gpu yes in the app folder")
+            GPU.update(ok=False, name=name, why=(f"AMD's PyTorch cannot run on {name}: update the AMD driver (AMD Software: Adrenalin Edition 26.2.2 or newer) and restart the PC" if "\nHIP " in "\n" + out
+                                                 else f"the installed PyTorch cannot run on {name}: update the NVIDIA driver (580 or newer for RTX 50 series cards), then {fix} to install the build for this card"))
         elif "LIBS ok" not in out: GPU.update(ok=False, name=name, why="model-building components incomplete: " + (out.strip().splitlines() or ["?"])[-1][:160])
         else: GPU.update(ok=True, name=name, why="", slow="TRITON ok" not in out)   # no triton: eager PyTorch (surface_recon), ~6x slower
     except Exception as e: GPU.update(ok=False, why=f"check failed: {str(e)[:120]}")
@@ -1609,7 +1643,7 @@ async def job_start(req: Request):
         if not os.path.isdir(root): raise HTTPException(404, "no such scan")
         if o.get("cloud"): cloud_need()
         elif GPU["checked"] and not GPU["ok"]:
-            raise HTTPException(409, f"Building the 3D model needs an NVIDIA graphics card (on Linux also AMD) ({GPU['why']}). Export the scan and build it on a PC that has one, or build it in the cloud (Build on > Cloud).")
+            raise HTTPException(409, f"Building the 3D model needs an NVIDIA or AMD Radeon graphics card ({GPU['why']}). Export the scan and build it on a PC that has one, or build it in the cloud (Build on > Cloud).")
         det = o.get("detail") or "standard"   # processing preset (process_scan.py DETAIL)
         if det not in ("quick", "standard", "fine"): raise HTTPException(400, "detail: quick, standard or fine")
         cmd, env = process_cmd(root, det, o)

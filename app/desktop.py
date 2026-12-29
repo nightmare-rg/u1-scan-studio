@@ -73,7 +73,9 @@ def main():
         # 2026-11-22 user: "those download buttons dont do much ... it doesnt open a save as page at all": pywebview
         # cancels downloads unless ALLOW_DOWNLOADS (then WebView2 asks where to save with a Save As dialog)
         webview.settings["ALLOW_DOWNLOADS"] = True
-        win = webview.create_window("U1 Scan Studio", url, width=1600, height=960, min_size=(1100, 700), background_color="#13110f")
+        # 2026-12-27 (GitHub issue #4: "it don't seem possible to mark and copy from [the logs]"): pywebview turns text
+        # selection off unless text_select
+        win = webview.create_window("U1 Scan Studio", url, width=1600, height=960, min_size=(1100, 700), background_color="#13110f", text_select=True)
         def closing():
             if srv is None: return True   # a window on another running instance: its jobs are not ours
             running = [j for j in server.JOBS.values() if j.running()]

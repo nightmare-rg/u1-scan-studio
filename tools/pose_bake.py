@@ -40,6 +40,10 @@ def corrections(root, od):
 
 def main():
     a = sys.argv; root = os.path.abspath(a[1])
+    if "--corrections" in a:   # 2026-12-25: for process_scan.movement when its own Python has no torch (AMD on Windows:
+        # torch only in .venv_recon). One JSON line: station -> [R, t], and ctr
+        cor, ctr = corrections(root, a[a.index("--corrections") + 1])
+        print("CORRECTIONS " + json.dumps(dict(cor={k: [R.tolist(), t.tolist()] for k, (R, t) in cor.items()}, ctr=ctr.tolist()))); return
     sds = {int(os.path.basename(d)[1:]): d for d in glob.glob(os.path.join(root, "s[0-9]*")) if os.path.exists(os.path.join(d, "to_s0_chain.json"))}
     if "--inject" in a:
         spec = a[a.index("--inject") + 1]; hv = np.load(os.path.join(root, "carve", "hull_voxels.npz")) if os.path.exists(os.path.join(root, "carve", "hull_voxels.npz")) else None

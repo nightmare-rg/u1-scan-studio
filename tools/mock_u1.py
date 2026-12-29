@@ -3,6 +3,9 @@ identity (/server/info, /printer/info, /machine/system_info, /access/info) and B
   MOCK_FW=extended  /webcam/snapshot.jpg
   MOCK_FW=stock     /server/files/camera/monitor.jpg, 404 until a websocket camera.start_monitor; then served for
                     MOCK_WAKE_S seconds (default 360, like the real printer), each read re-encoded so frames differ
+  MOCK_FW=bespok3d  stock firmware + Bespok3d's camera plugin: the stock path AND /webcam/snapshot.jpg, but
+                    /webcam/control answers 503 (2026-12-26)
+  <outdir>/fast_off (a file): /webcam answers 502 while it exists (tests: the fast camera stops / comes back)
   MOCK_FW=none      no camera
 Frames: MOCK_FRAMES dir of z<Z>.jpg (nearest to the bed Z), else a grey test picture.
 Env as mock_kit.py: MOCK_Z, MOCK_HOMED. usage: python mock_u1.py <port> <print_task_config.json> <outdir>"""
@@ -42,9 +45,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/machine/system_info":
             return self.js(dict(system_info=dict(product_info=dict(machine_type="Snapmaker U1", device_name="U1", firmware_version="2.0.0", serial_number=os.environ.get("MOCK_SERIAL", "00000000000000009999")))))
         if u.path == "/webcam/snapshot.jpg":
-            return self.send(200, frame(), "image/jpeg") if FW == "extended" else self.send(502, b"bad gateway", "text/html")
+            return self.send(200, frame(), "image/jpeg") if FW in ("extended", "bespok3d") and not os.path.exists(os.path.join(out, "fast_off")) else self.send(502, b"bad gateway", "text/html")
         if u.path == "/server/files/camera/monitor.jpg":
-            if FW == "stock" and time.time() - S["woke"] < WAKE_S: return self.send(200, frame(), "image/jpeg")
+            if FW in ("stock", "bespok3d") and time.time() - S["woke"] < WAKE_S: return self.send(200, frame(), "image/jpeg")
             return self.nf()
         if u.path != "/printer/objects/query": return self.nf()
         S["temps"][2] = max(30, S["temps"][2] - 3)
@@ -66,7 +69,7 @@ class H(BaseHTTPRequestHandler):
             elif n == 127: n = struct.unpack(">Q", r.read(8))[0]
             mask = r.read(4) if b2 & 128 else b"\0\0\0\0"; data = bytes(c ^ mask[i % 4] for i, c in enumerate(r.read(n)))
             msg = json.loads(data)
-            if msg.get("method") == "camera.start_monitor" and FW == "stock": S["woke"] = time.time(); res = {"state": "success", "url": "/files/camera/monitor.jpg"}
+            if msg.get("method") == "camera.start_monitor" and FW in ("stock", "bespok3d"): S["woke"] = time.time(); res = {"state": "success", "url": "/files/camera/monitor.jpg"}
             else: res = None
             rep = json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), **({"result": res} if res else {"error": {"code": -32601, "message": "Method not found"}})}).encode()
             hdr = bytes([0x81, len(rep)]) if len(rep) < 126 else bytes([0x81, 126]) + struct.pack(">H", len(rep))
@@ -75,6 +78,11 @@ class H(BaseHTTPRequestHandler):
         self.close_connection = True
     def do_POST(self):
         u = urllib.parse.urlparse(self.path); n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n) if n else b""
+        if u.path == "/webcam/control":   # the extended firmware's camera control (list/get/set)
+            if FW != "extended": return self.send(503 if FW == "bespok3d" else 502, b"Control not available", "text/html")
+            rq = json.loads(body); m = rq.get("method"); C = S.setdefault("controls", dict(exposure=1000, analogue_gain=400))
+            if m == "set": C.update(rq["params"]["controls"])
+            return self.js(dict(controls=[dict(name=k, value=v) for k, v in C.items()]) if m == "list" else dict(values=dict(C)))
         if u.path == "/server/files/upload":
             m = re.search(rb'filename="([^"]+)"\r\nContent-Type: [^\r]+\r\n\r\n', body); name = m.group(1).decode()
             data = body[m.end():body.rindex(b"\r\n--")]; open(os.path.join(out, name), "wb").write(data)

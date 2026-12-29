@@ -12,21 +12,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import u1io
 RDIR = "/userdata/scanrec"
-HOSTNAME = u1io.HOST.split("//")[-1].split(":")[0]
 
-_CONN = None
-def _ssh():
-    """one SSH connection, reused while it is alive (a connect costs ~1 s over Wi-Fi)."""
-    global _CONN
-    if _CONN is not None and _CONN.get_transport() is not None and _CONN.get_transport().is_active(): return _CONN
-    _CONN = _connect(); return _CONN
-
-def _connect():
-    import paramiko
-    c = paramiko.SSHClient(); c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(HOSTNAME, username=os.environ.get("U1_SSH_USER", "root"), password=os.environ.get("U1_SSH_PASS", "snapmaker"),
-              timeout=15, allow_agent=False, look_for_keys=False)
-    return c
+def _ssh(): return u1io.ssh()   # one connection per process, shared with the exposure control (2026-12-26)
 
 def run(c, cmd, timeout=30):
     i, o, e = c.exec_command(cmd, timeout=timeout); out = o.read().decode(errors="replace"); err = e.read().decode(errors="replace")

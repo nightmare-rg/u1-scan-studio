@@ -281,6 +281,7 @@ def ensure_scan_head():
         raise SystemExit(f"head {want + 1} nozzle {e['temperature']:.0f} C (target {e['target']:.0f}): it pushes the PLA disc, wait until it is below {COLD_C:.0f} C")
     print(f"head {want + 1} picked, nozzle {e['temperature']:.0f} C", flush=True)
 
+LOCAL_OFF = [False]   # the printer-side recording failed once in this run: snapshot sweeps from then on
 def main():
     root = os.path.abspath(sys.argv[1]); ref = "--reference" in sys.argv
     # 2026-11-30: the camera this scan / library is captured with stays with it (u1paths.cam_file): processing and a
@@ -291,8 +292,8 @@ def main():
     if detail not in CAPTURE: raise SystemExit(f"--detail: one of {', '.join(CAPTURE)}")
     CAP = CAPTURE[detail]; n_st = opt("--stations", CAP["stations"]); per = opt("--per", CAP["per"])
     br = opt("--brackets", CAP["brackets"]); br = "" if br in ("none", "0", "off") else br
-    if br and u1io.camera_mode() != "extended":   # exposure brackets need the extended firmware's camera control
-        print("stock camera: no exposure brackets", flush=True); br = ""
+    if br and not u1io.has_control():   # exposure brackets need a way to set the exposure (u1io.control_via)
+        print("no exposure control on this camera: no exposure brackets", flush=True); br = ""
     global Z_TOP, Z_END, Z_STEP
     plan = os.path.join(root, "plan.json")
     P0 = json.load(open(plan)) if os.path.exists(plan) else {}
@@ -391,10 +392,23 @@ def main():
         turn_to(tg, zt, log); t_turn = time.time() - t0
         check_stop("before a sweep")
         g(f"G0 Z{zt:.1f} F{ZF}\nM400"); t1 = time.time()
-        r = subprocess.run([sys.executable, os.path.join(TOOLS, "capture_local_step.py" if "--local-rec" in sys.argv else "capture_step_sweep.py"), d, str(Z_TOP), str(Z_END), "--step", str(Z_STEP),
-                            "--park", str(PARK[0]), str(PARK[1]), "--zmin-safe", str((Z_END if DRIVE == "front" else zt) - 1)]
-                           + ([] if (ref or not br) else ["--brackets", br]), capture_output=True, text=True)
-        if r.returncode != 0: print(r.stdout[-2000:], r.stderr[-2000:]); raise SystemExit("sweep failed")
+        def sweep(local):
+            return subprocess.run([sys.executable, os.path.join(TOOLS, "capture_local_step.py" if local else "capture_step_sweep.py"), d, str(Z_TOP), str(Z_END), "--step", str(Z_STEP),
+                                   "--park", str(PARK[0]), str(PARK[1]), "--zmin-safe", str((Z_END if DRIVE == "front" else zt) - 1)]
+                                  + ([] if (ref or not br) else ["--brackets", br]), capture_output=True, text=True)
+        # 2026-12-26 (user: fall back to stock if fast stops working, go to fast when available): the printer-side recording
+        # needs the fast camera; when it fails (or the camera is on the stock path now) the sweep is taken with snapshots,
+        # which switch between fast and stock by themselves (u1io.snapshot)
+        local = "--local-rec" in sys.argv and not LOCAL_OFF[0] and u1io.camera_mode() == "extended"
+        r = sweep(local)
+        if r.returncode != 0 and local:
+            print(r.stdout[-1500:], r.stderr[-1500:]); print("  printer-side recording failed: this and the next sweeps with snapshots", flush=True)
+            LOCAL_OFF[0] = True; import shutil; shutil.rmtree(os.path.join(d, "frames"), ignore_errors=True)   # the failed sweep's frames
+            g(f"G0 Z{zt:.1f} F{ZF}\nM400"); r = sweep(False)
+        if r.returncode != 0:   # 2026-12-27 (issue #4: only "Sweep failed" was shown): its last error line goes with it
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            why = next((l.strip() for t in (r.stderr, r.stdout) for l in reversed(t.splitlines()) if l.strip() and not l.lstrip().startswith("{")), "")
+            raise SystemExit("sweep failed" + (f": {why[:200]}" if why else f" (exit {r.returncode})"))
         for ln in r.stdout.splitlines():
             if "bracket" in ln and not ln.startswith("{"): print(ln, flush=True)   # missing exposures were silent
         json.dump(log, open(lf, "w"), indent=1); t_sw = time.time() - t1; t2 = time.time()

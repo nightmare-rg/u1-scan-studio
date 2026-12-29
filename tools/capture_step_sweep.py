@@ -79,8 +79,7 @@ def main():
     zl = list(dict.fromkeys([float(round(z0 + sg * i * st)) for i in range(m + 1)] + [float(round(z1))])); n = len(zl)
     idx = []; t0 = time.time(); extra = 0; brk = []
     mults = [float(x) for x in arg(a, "--brackets", "").split(",") if x]
-    if mults and u1io.camera_mode() != "extended": mults = []   # brackets need the extended firmware's camera control
-    if u1io.camera_mode() == "stock": settle = max(settle, 1.4)   # the stock picture trails ~1.3 s
+    if mults and not u1io.has_control(): mults = []   # brackets need a way to set the exposure (u1io.control_via)
     fctx = cc = None
     if mults:
         fctx = u1io.exposure_override({k: int(v) for k, v in u1io.CameraControl().get(CONTROLS).items()}); cc = fctx.__enter__()
@@ -90,7 +89,8 @@ def main():
         atexit.register(_restore)   # the gain is put back on any exit (errors, SystemExit) as well
     roi = lambda im: cv2.cvtColor(cv2.resize(im, None, fx=0.25, fy=0.25), cv2.COLOR_BGR2GRAY)[150:270, 40:220].astype(np.float32)
     for i in range(n):
-        z = zl[i]; u1io.gcode(f"G0 Z{z:.3f} F900"); u1io.gcode("M400"); time.sleep(settle)
+        # the stock picture trails ~1.3 s; asked at every height: the camera path can switch mid-sweep (u1io.snapshot)
+        z = zl[i]; u1io.gcode(f"G0 Z{z:.3f} F900"); u1io.gcode("M400"); time.sleep(max(settle, 1.4) if u1io.camera_mode() == "stock" else settle)
         d, im = snap()
         for _ in range(8):  # until two snapshots in a row agree (the bed image has settled)
             d2, im2 = snap(); diff = float(np.abs(roi(im2) - roi(im)).mean()); d, im = d2, im2

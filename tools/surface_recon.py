@@ -150,6 +150,21 @@ class Recon:
         # 2026-11-23: without triton (or U1_NO_COMPILE=1) eager PyTorch: same result, ~6x slower
         import importlib.util; comp = dev == "cuda" and importlib.util.find_spec("triton") is not None and not os.environ.get("U1_NO_COMPILE")
         s.fnet = torch.compile(s.net) if comp else s.net; s.fcol = torch.compile(s.col) if comp else s.col; s.eps = 1.0 / SC
+        if comp and (gpu.HIP or os.environ.get("U1_TEST_COMPILE_CHECK")): s.try_compiled()   # the env: tests on NVIDIA
+    def try_compiled(s):
+        """2026-12-25 AMD (Triton on ROCm, unofficial on Windows): one small forward + backward through the compiled nets
+        first; if Triton fails on this PC the build goes on in plain PyTorch (slower, same result) instead of failing.
+        The test's compiled code is dropped again (dynamo reset), so the real steps compile exactly as without it."""
+        try:
+            if os.environ.get("U1_TEST_COMPILE_FAIL"): raise RuntimeError("test: Triton failed")
+            x = torch.rand(256, 3, device=dev) * (s.hi - s.lo) + s.lo; v = F.normalize(torch.randn(256, 3, device=dev), dim=-1)
+            d0, f0 = s.fnet(x); c = s.fcol(x, v, v, v, v, f0, torch.zeros(256, s.col.emb.embedding_dim, device=dev))
+            (d0.square().mean() + c.mean()).backward(); torch.cuda.synchronize(); print("torch.compile ok (Triton)", flush=True)
+        except Exception as e:
+            print(f"torch.compile does not work on this PC ({type(e).__name__}: {str(e).strip().splitlines()[-1][:200] if str(e).strip() else ''}): plain PyTorch, slower", flush=True)
+            s.fnet, s.fcol = s.net, s.col
+        for m in (s.net, s.col): m.zero_grad(set_to_none=True)
+        torch._dynamo.reset()
     def cell(s, n):  # finest active cell size (normalised units)
         return float((s.hi - s.lo).max()) / s.net.enc.res[n - 1]
     def rays(s, f, u, v):

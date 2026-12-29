@@ -4,7 +4,12 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 
 ## Unreleased
 
-Includes U1 Scan Studio [1.2.1](https://github.com/dlvkz/u1-scan-studio/releases/tag/v1.2.1): scans no longer crash or freeze
+Includes U1 Scan Studio [1.3.1](https://github.com/dlvkz/u1-scan-studio/releases/tag/v1.3.1) and
+[1.3.0](https://github.com/dlvkz/u1-scan-studio/releases/tag/v1.3.0): model builds on recent AMD Radeon cards (Windows) and
+NVIDIA RTX 50 cards, the camera path is chosen automatically, fewer false "toolhead path not clear" stops, text in the logs
+can be selected, Python 3.11 on the Mac (macOS 27), an hourly update check.
+
+Also includes U1 Scan Studio [1.2.1](https://github.com/dlvkz/u1-scan-studio/releases/tag/v1.2.1): scans no longer crash or freeze
 on Windows, updates install from the app (Windows installer and Linux package), the port check, the build bar on the scan
 cards, `--no-repair`. What that version has from this fork is listed here too; cloud builds, dark objects and the color
 changes are only in this fork.

@@ -28,11 +28,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 
 [Tasks]
-Name: "gpu"; Description: "Build 3D models on this PC (needs an NVIDIA graphics card; about 3 GB download)"; Check: HasNvidia
+Name: "gpu"; Description: "Build 3D models on this PC (needs an NVIDIA graphics card, or a recent AMD Radeon; about 3 GB download)"; Check: HasGpu
 Name: "desktopicon"; Description: "Desktop shortcut"
 
 [Files]
-Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: ".git\*,.venv\*,.tools\*,installer_out\*,*.pyc,__pycache__\*,\setup.sh,\install.sh,\uninstall.sh,\u1-scan-studio,\docs\*,\setup_mac.sh,\requirements-gpu-mac.txt"
+Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: ".git\*,.venv\*,.venv_recon\*,.tools\*,installer_out\*,*.pyc,__pycache__\*,\setup.sh,\install.sh,\uninstall.sh,\u1-scan-studio,\docs\*,\setup_mac.sh,\requirements-gpu-mac.txt"
 
 [Icons]
 Name: "{group}\U1 Scan Studio"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\app\icon.ico"
@@ -46,13 +46,20 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\launch.vbs"""; Description:
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"
+Type: filesandordirs; Name: "{app}\.venv_recon"
 Type: filesandordirs; Name: "{app}\.tools"
 Type: filesandordirs; Name: "{app}"
 
 [Code]
-function HasNvidia: Boolean;
+// NVIDIA: its driver brings nvidia-smi. AMD (2026-12-25): its driver brings the HIP runtime (amdhip64_*.dll); setup.ps1
+// then checks the card itself (RX 7000 / 9000 series, Radeon 880M/890M, 8040S-8060S)
+function HasGpu: Boolean;
+var f: TFindRec;
 begin
   Result := FileExists(ExpandConstant('{sys}\nvidia-smi.exe'));
+  if not Result and FindFirst(ExpandConstant('{sys}\amdhip64*.dll'), f) then begin
+    Result := True; FindClose(f);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

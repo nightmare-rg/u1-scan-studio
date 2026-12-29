@@ -35,12 +35,13 @@ const store = {   // per-viewer settings (overlay layers, detail, custom values)
 };
 const QS = new URLSearchParams(location.search);
 // version + update chip (2026-11-24 user: "notifying about updates from github releases. simple prompt, not bothersome"):
-// the server checks GitHub at most once a day; a newer release shows a small header chip until dismissed for that version
-let VER = null;
+// the server checks GitHub when the app starts and then once an hour (2026-12-28); a newer release shows a small header
+// chip until dismissed for that version
+let VER = null, UPD_BUSY = false;
 async function checkVersion() {
   try {
     const v = VER = await api("/api/version"); $("#appVer").textContent = "v" + v.version;
-    if (v.update) {
+    if (v.update && !UPD_BUSY) {
       $("#updOpen").textContent = `Update: v${v.latest}`; $("#updChip").classList.remove("hidden");
       $("#updOpen").title = v.install ? "Install the update" : "Open the release page to download it";
     }
@@ -57,18 +58,19 @@ $("#updOpen").onclick = async (e) => {
       : "The app downloads the update, closes, installs it and opens again (up to a few minutes if new components are needed). Scans and settings are kept." });
   if (a === false) return openRelease();
   if (!a) return;
-  let st;
-  try { st = await post("/api/version/install"); } catch (err) { return toast(err.message, 8000); }
+  let st; UPD_BUSY = true;
+  try { st = await post("/api/version/install"); } catch (err) { UPD_BUSY = false; return toast(err.message, 8000); }
   while (st.phase === "download") {
     const pc = st.total ? Math.round(st.got / st.total * 100) : 0;
     $("#updOpen").textContent = `Downloading v${VER.latest}… ${pc} %`;
     await new Promise((r) => setTimeout(r, 700)); try { st = await api("/api/version/install"); } catch { break; }
   }
   if (st.phase === "install") { $("#updOpen").textContent = "Installing…"; toast("installing the update: the app closes and opens again", 10000); }
-  else { $("#updOpen").textContent = `Update: v${VER.latest}`; toast("update not installed: " + (st.msg || "no answer from the app"), 10000); }
+  else { UPD_BUSY = false; $("#updOpen").textContent = `Update: v${VER.latest}`; toast("update not installed: " + (st.msg || "no answer from the app"), 10000); }
 };
 $("#updX").onclick = async () => { $("#updChip").classList.add("hidden"); try { await post("/api/version/dismiss"); } catch {} };
-checkVersion(); setTimeout(checkVersion, 20000);   // the first start's check runs in the background: look again shortly
+checkVersion(); setTimeout(checkVersion, 20000);   // the start's check runs in the background: look again shortly
+setInterval(checkVersion, 10 * 60 * 1000);          // and every 10 minutes (the server asks GitHub at most once an hour)
 
 // ------------------------------------------------------------------ views (2026-11-20: "Camera & tools" is part of Scan)
 let view = "scan";
@@ -269,6 +271,11 @@ new ResizeObserver(drawOverlay).observe(gOverlay);
 
 // ------------------------------------------------------------------ jobs
 const LOGS = {};   // id -> {lines, n}
+async function copyText(t, msg) {   // the clipboard API, else the old way (a selected textarea)
+  try { await navigator.clipboard.writeText(t); }
+  catch { const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select(); document.execCommand("copy"); a.remove(); }
+  toast(msg);
+}
 async function fetchLog(id) {
   const L = LOGS[id] || (LOGS[id] = { lines: [], n: 0 });
   const r = await api(`/api/jobs/${id}/log?since=${L.n}`); L.lines.push(...r.lines); L.n = r.n; return L;
@@ -306,7 +313,9 @@ async function renderJobs() {
   sb.textContent = j.kind === "process" ? "Stop processing" : j.kind === "repair" ? "Stop the repair" : "Stop (between strokes)";
   sb.onclick = async () => { if (!await ask({ title: "Stop this job?", text: j.printer ? "A scan stops before its next turn." : "", ok: "Stop", kind: "danger" })) return; try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message); } };
   const L = await fetchLog(j.id); const pre = $("#jobLog"); const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-  pre.textContent = L.lines.slice(-3000).join("\n"); if (atEnd) pre.scrollTop = pre.scrollHeight;
+  // 2026-12-27 (issue #4, logs could not be copied): rewritten only when it changed, so a selection stays; Copy takes all of it
+  const t = L.lines.slice(-3000).join("\n"); if (pre.textContent !== t) { pre.textContent = t; if (atEnd) pre.scrollTop = pre.scrollHeight; }
+  $("#copyLog").onclick = () => copyText(L.lines.join("\n"), "Log copied");
 }
 
 // ------------------------------------------------------------------ scans
@@ -348,7 +357,7 @@ $("#impFile").onchange = async (e) => {
 };
 $("#expBtn").onclick = async () => {
   if (!CUR) return;
-  if (!await ask({ title: `Export ${CUR.name}?`, text: "Packs the scan into a .zip (several hundred MB) to build it on a PC with an NVIDIA graphics card (on Linux also AMD): there, My scans > Import scan.", ok: "Export" })) return;
+  if (!await ask({ title: `Export ${CUR.name}?`, text: "Packs the scan into a .zip (several hundred MB) to build it on a PC with an NVIDIA or AMD Radeon graphics card: there, My scans > Import scan.", ok: "Export" })) return;
   try {
     const j = await post(`/api/scans/${encodeURIComponent(CUR.name)}/export`); toast("exporting… (Jobs shows the progress)", 6000);
     const wait = setInterval(async () => {
@@ -493,7 +502,7 @@ showBuildOn();
 const PROC_TIME = { quick: "about 7 min", standard: "about 12 min", fine: "about 20 min" };   // one pass (TURNTABLE.md "Plush flaps", 2026-11-20)
 $("#procBtn").onclick = async () => {
   if (!CUR) return;
-  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (on Linux also AMD) (there: My scans > Import scan). Or build it in the cloud: Build on > Cloud (Modal).`, ok: "OK", cancel: null, kind: "warn" }); return; }
+  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}.${GPU.name ? "" : " Export the scan and build it on a PC with an NVIDIA or AMD Radeon graphics card (there: My scans > Import scan). Or build it in the cloud: Build on > Cloud (Modal)."}`, ok: "OK", cancel: null, kind: "warn" }); return; }
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
   if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${cloudOn ? "in the cloud: the photos are uploaded to modal.com, and Modal bills your account" : PROC_TIME[det] + " on the GPU"}.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
@@ -827,13 +836,13 @@ let GPU = null;
   if (!GPU || !GPU.checked) { setTimeout(gpuTick, 3000); return; }
   if (!GPU.ok) showGpu();
 })();
-function showGpu() {   // no NVIDIA card: no build after the scan, unless it runs in the cloud
+function showGpu() {   // no usable graphics card: no build after the scan, unless it runs in the cloud
   if (!GPU || !GPU.checked || GPU.ok) return;
   const no = !cloudOn, auto = $("#gAuto");
   if (no) auto.checked = false; else if (auto.disabled) auto.checked = true;
   auto.disabled = no;
-  $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA graphics card (on Linux also AMD). Or build it in the cloud: Build on > Cloud (Modal).`;
-  $("#gAutoHint").classList.toggle("hidden", !no); $("#procBtn").title = no ? "needs an NVIDIA graphics card on this PC (on Linux also AMD)" : ""; renderGuide();
+  $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA or AMD Radeon graphics card. Or build it in the cloud: Build on > Cloud (Modal).`;
+  $("#gAutoHint").classList.toggle("hidden", !no); $("#procBtn").title = no ? "needs an NVIDIA or AMD Radeon graphics card on this PC" : ""; renderGuide();
   $("#procBtn").classList.toggle("primary", !no); $("#expBtn").classList.toggle("primary", no);   // here: export is the way to a model
 }
 $("#gOverride").onchange = async (e) => {
@@ -1036,7 +1045,7 @@ function stepsFor(stage, phase, withRef) {
   return S.map((s, i) => `<li class="${i < cur ? "done" : i === cur ? "cur" : ""}">${s}</li>`).join("");
 }
 let gLogOpen = false;
-$("#gDetails").onclick = () => { gLogOpen = !gLogOpen; $("#gLog").classList.toggle("hidden", !gLogOpen); $("#gDetails").textContent = gLogOpen ? "Hide log" : "Show log"; renderGuide(); };
+$("#gDetails").onclick = () => { gLogOpen = !gLogOpen; $("#gLog").classList.toggle("hidden", !gLogOpen); $("#gDetails").textContent = gLogOpen ? "Hide log" : "Show log"; $("#gCopy").classList.toggle("hidden", !gLogOpen); renderGuide(); };
 const REF_USED = {};
 async function renderRun(pipe, loose) {
   const [name, P] = pipe || [loose.root, null];
@@ -1119,7 +1128,11 @@ async function renderRun(pipe, loose) {
     wb.innerHTML = `<b>Toolhead path not clear (${W.length}×)</b>Something may stick out towards the front.${w.image ? ` <a href="/api/file/${N}/${encodeURIComponent(w.image)}" data-lb="Toolhead path check">Picture</a>` : ""}`;
     wb.title = w.text; wb.classList.remove("hidden");
   } else wb.classList.add("hidden");
-  if (gLogOpen && job) { const L = await fetchLog(job.id); const pre = $("#gLog"); pre.textContent = L.lines.slice(-30).join("\n"); pre.scrollTop = pre.scrollHeight; }
+  if (gLogOpen && job) {
+    const L = await fetchLog(job.id); const pre = $("#gLog"), t = L.lines.slice(-30).join("\n");
+    if (pre.textContent !== t) { pre.textContent = t; pre.scrollTop = pre.scrollHeight; }   // unchanged: a selection stays (issue #4)
+    $("#gCopy").onclick = () => copyText(L.lines.join("\n"), "Log copied");
+  }
 }
 
 

@@ -6,11 +6,11 @@
   pos_at(t) gives the toolhead/bed position at any PC time.
 - Frame time -> motion: a frame received at t shows the scene at t - latency (measured by sync_calib.py, saved in
   data/stream_sync.json).
-- CameraControl + exposure_override(): JSON-RPC on /webcam/control (list/get/set/reset). The override saves the
+- CameraControl + exposure_override(): JSON-RPC on /webcam/control (list/get/set), or v4l2-ctl over SSH. The override saves the
   original values to data/camera_restore.json BEFORE changing anything and always restores them (print monitoring
   depends on the camera); restore_pending() repairs a crashed run.
 All times are time.perf_counter() seconds. Host: env U1_HOST, else the app's settings.json (u1paths); tests use a mock."""
-import os, sys, json, time, threading, queue, http.client, urllib.request, urllib.parse
+import os, sys, json, time, threading, queue, http.client, urllib.request, urllib.parse, urllib.error
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import u1paths
@@ -209,19 +209,87 @@ def delays():
     if not os.path.exists(SYNC_FILE): return None
     d = json.load(open(SYNC_FILE)); return d if "D_z" in d else None
 
+# ---------------------------------------------------------------- SSH (printer-side recording, exposure control)
+def ssh_connect(timeout=15):
+    """a new SSH connection to the printer (env U1_SSH_USER / U1_SSH_PASS, default root / snapmaker)"""
+    import paramiko
+    c = paramiko.SSHClient(); c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    c.connect(HOST.split("//")[-1].split(":")[0], username=os.environ.get("U1_SSH_USER", "root"), password=os.environ.get("U1_SSH_PASS", "snapmaker"),
+              timeout=timeout, allow_agent=False, look_for_keys=False, banner_timeout=timeout, auth_timeout=timeout)
+    return c
+
+_ssh = [None, None]; _ssh_lock = threading.Lock()   # [host, connection]
+def ssh():
+    """one SSH connection per process, reused while it is alive (a connect costs ~1 s over Wi-Fi); shared by the
+    printer-side recording (printer_rec) and the exposure control"""
+    with _ssh_lock:
+        h, c = _ssh; t = c.get_transport() if c is not None else None
+        if h == HOST and t is not None and t.is_active(): return c
+        if c is not None: c.close()
+        _ssh[:] = [HOST, ssh_connect()]; return _ssh[1]
+
 # ---------------------------------------------------------------- camera controls
+# 2026-12-26 (GitHub PR #7, martinhofigueiredo; ported by hand): two ways to the same sensor settings. The extended
+# firmware's /webcam/control (JSON-RPC), or, where that is missing, v4l2-ctl on the sensor over SSH. Stock firmware with
+# Bespok3d's Camera HW Accel plugin needs the second: the plugin serves the extended firmware's /webcam and capture socket
+# but not /webcam/control (503; its control-v4l2.py only runs with a "camera-controls" plugin that is not published).
+# v4l2-ctl comes with Snapmaker's firmware (seen by the PR's author on 2.2.0.262).
+V4L2_DEV = "/dev/v4l-subdev2"   # the MIPI camera's sensor (the extended firmware's and Bespok3d's init scripts)
+def _v4l2(args, times=1):
+    """run v4l2-ctl on the sensor over SSH; times > 1: the same command that often, ~0.03 s apart"""
+    _, o, e = ssh().exec_command(" && sleep 0.03 && ".join([f"v4l2-ctl -d {V4L2_DEV} {args}"] * times), timeout=10)
+    out = o.read().decode(errors="replace"); err = e.read().decode(errors="replace")
+    if o.channel.recv_exit_status() != 0: raise RuntimeError(f"v4l2-ctl {args}: {(err or out).strip()[:200]}")
+    return out
+
+def _v4l2_list():
+    """{name: {name, value, min, max}} from v4l2-ctl --list-ctrls lines such as
+    'analogue_gain 0x009e0903 (int) : min=64 max=8192 step=1 default=64 value=858'"""
+    import re
+    out = {}
+    for l in _v4l2("--list-ctrls").splitlines():
+        m = re.match(r"\s*(\w+) 0x[0-9a-f]+ \(\w+\)\s*:(.*)", l)
+        if not m: continue
+        kv = {k: int(v) for k, v in re.findall(r"\b(min|max|value)=(-?\d+)", m.group(2))}
+        if "value" in kv: out[m.group(1)] = dict(name=m.group(1), **kv)
+    return out
+
+_via = [None, ""]   # [host, "http" | "ssh" | "" (no exposure control)]
+def control_via(refresh=False):
+    """how this printer's exposure is set: "http" (/webcam/control), "ssh" (v4l2-ctl) or "" (not at all)"""
+    if _via[0] == HOST and not refresh: return _via[1]
+    via = ""
+    for k in range(3):   # a Wi-Fi hiccup must not cost a scan its brackets; an HTTP error is an answer (not there)
+        try: via = "http" if _control_list() else ""; break
+        except urllib.error.HTTPError: break
+        except Exception: time.sleep(1)
+    if not via:
+        try: via = "ssh" if {"exposure", "analogue_gain"} <= set(_v4l2_list()) else ""
+        except Exception: pass   # no SSH login, no v4l2-ctl, another sensor
+    _via[:] = [HOST, via]; return via
+
 class CameraControl:
-    def __init__(self): self.url = HOST + "/webcam/control"; self._id = 0
+    def __init__(self): self._id = 0
     def rpc(self, method, params=None):
+        if control_via() == "ssh":
+            if method == "set":
+                _v4l2("--set-ctrl=" + ",".join(f"{k}={int(v)}" for k, v in params["controls"].items()), params.get("times", 1)); return {}
+            C = _v4l2_list()
+            return {"controls": list(C.values())} if method == "list" else {"values": {k: C[k]["value"] for k in params["controls"]}}
         self._id += 1; body = {"jsonrpc": "2.0", "id": self._id, "method": method}
         if params is not None: body["params"] = params
-        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         r = json.load(urllib.request.urlopen(req, timeout=10))
         if "error" in r: raise RuntimeError(f"camera control {method}: {r['error']}")
         return r["result"]
     def list(self): return {c["name"]: c for c in self.rpc("list")["controls"]}
     def get(self, names): return self.rpc("get", {"controls": list(names)})["values"]
-    def set(self, values): return self.rpc("set", {"controls": {k: int(v) for k, v in values.items()}})
+    def set(self, values, times=1):
+        """times: over SSH, send it that often within ~0.1 s (the auto exposure, still settling after a bracket, can
+        overwrite a single one before any frame shows it)"""
+        p = {"controls": {k: int(v) for k, v in values.items()}}
+        if times > 1 and control_via() == "ssh": p["times"] = times
+        return self.rpc("set", p)
 
 def restore_pending():
     """a previous run crashed with the camera changed: put the saved values back."""
@@ -236,7 +304,7 @@ class exposure_override:
         restore_pending(); self.orig = self.cc.get(self.values.keys())
         json.dump(self.orig, open(RESTORE_FILE, "w"))  # written before the change: a crash can always be repaired
         self.cc.set(self.values); return self.cc
-    def apply(self, values): self.cc.set(values)  # further changes inside the same override (keys must be a subset)
+    def apply(self, values, times=1): self.cc.set(values, times)  # further changes inside the same override (keys must be a subset)
     def __exit__(self, *exc):
         for k in range(5):
             try:
@@ -293,16 +361,37 @@ def control_ok(timeout=4):
     """the extended firmware's camera control (JSON-RPC /webcam/control, exposure brackets and the printer-side recording's
     gain lock) answers. 2026-12-23 (GitHub issue #5): stock firmware 2.0.0 serves /webcam/snapshot.jpg too (only while
     its camera service is awake) but answers /webcam/control with HTTP 503 "Control not available"; the snapshot alone
-    classified it "extended" and every sweep died on the 503."""
-    try:
-        req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "list"}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        return "result" in json.load(urllib.request.urlopen(req, timeout=timeout))
+    classified it "extended" and every sweep died on the 503 (since 2026-12-26 the brackets ask has_control instead)."""
+    try: return _control_list(timeout)
     except Exception: return False
 
+def _control_list(timeout=4):
+    """True if /webcam/control lists its controls (raises on HTTP and network errors)"""
+    req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "list"}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    return "result" in json.load(urllib.request.urlopen(req, timeout=timeout))
+
+def has_control():
+    """exposure brackets are possible: the fast camera path AND a way to set the exposure (control_via). Not the same as
+    camera_mode() == "extended": with Bespok3d's camera plugin on the stock firmware the exposure goes over SSH, and
+    without an SSH login there are no brackets."""
+    return camera_mode() == "extended" and bool(control_via(refresh=True))
+
+def fast_ok(timeout=5):
+    """the hardware-accelerated camera at /webcam (extended firmware, or Bespok3d's Camera HW Accel plugin on the stock
+    firmware) gives a whole 1920x1080 picture (the camera model is for that size)"""
+    b = _get("/webcam/snapshot.jpg", timeout)
+    if not jpeg_ok(b): return False
+    import cv2
+    im = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+    return im is not None and im.shape[:2] == (135, 240)
+
 def detect_camera():
-    """which camera path this printer offers: 'extended' (snapshot + camera control), 'stock' or None"""
-    if jpeg_ok(_get("/webcam/snapshot.jpg")) and control_ok(): return "extended"
+    """the best camera path this printer offers now: 'extended' (fast: /webcam), 'stock' (Snapmaker's camera service) or
+    None. 2026-12-26 (PR #7, user: "it should pick the best option available, and fall back to stock if fast doesnt work
+    at some point, and go to fast when available"): fast no longer needs /webcam/control (Bespok3d has none; the exposure
+    control is found separately, has_control), and snapshot() switches between the two by itself."""
+    if fast_ok(): return "extended"
     if stock_wake(force=True):
         t0 = time.time()
         while time.time() - t0 < 4:
@@ -311,9 +400,19 @@ def detect_camera():
     return None
 
 def camera_mode():
-    global CAMERA_MODE
-    if not CAMERA_MODE: CAMERA_MODE = detect_camera() or ""
+    if not CAMERA_MODE: set_mode(detect_camera())
     return CAMERA_MODE
+
+FAST_RETRY = 60.0   # on the stock path: look at /webcam again this often (fast back -> use it)
+_fast_try = [0.0]
+def set_mode(m, why=""):
+    """switch the camera path for this process and the programs it starts (U1_CAMERA_MODE)"""
+    global CAMERA_MODE
+    if why and m != CAMERA_MODE: print(f"camera: {why}", flush=True)
+    CAMERA_MODE = m or ""
+    if m: os.environ["U1_CAMERA_MODE"] = m
+    else: os.environ.pop("U1_CAMERA_MODE", None)
+    if m == "stock": _fast_try[0] = time.time()
 
 # 2026-11-23 user: "does the app know to control the printer inside leds? it should turn them on if they are off when
 # needed": the sweeps switched the chamber light on, the app's own camera uses (live view, turntable / object checks)
@@ -338,27 +437,46 @@ def snapshot(timeout=10.0, new=False):
     one returned (consecutive stock reads within ~0.2 s can be the same file: "two snapshots agree" checks need new)"""
     if AUTO_LIGHT: light_on()
     mode = camera_mode(); t0 = time.time()
+    # 2026-12-26: the best path that works now. Stock: every FAST_RETRY s a look whether /webcam answers (again). Fast
+    # failing: wake the stock camera service (stock firmware 2.0.0 serves /webcam only while it is awake) and try once
+    # more, then stock snapshots. Stock failing: fast once more before giving up.
+    if mode == "stock" and time.time() - _fast_try[0] > FAST_RETRY:
+        _fast_try[0] = time.time()
+        if fast_ok(3): set_mode("extended", "the fast camera answers: using it"); mode = "extended"
     if mode == "extended":
-        # after a pause the first picture is an old one: 1.2 s after a move it still showed the bed moving in 6 of 8 tries,
-        # the second one never did (2026-12-23)
-        for _ in range(2 if time.time() - _last[0] > 0.3 else 1):
-            b = urllib.request.urlopen(HOST + "/webcam/snapshot.jpg", timeout=timeout).read()
-        _last[0] = time.time()
-        if not jpeg_ok(b): raise RuntimeError("camera returned no picture")
-        return b
+        for k in range(2):
+            try: return _fast_snapshot(timeout)
+            except Exception as e: err = e
+            if k == 0: stock_wake(force=True)
+        set_mode("stock", f"the fast camera stopped answering ({type(err).__name__}): stock snapshots"); mode = "stock"
     if mode == "stock":
-        stock_wake()
-        import hashlib
-        while time.time() - t0 < timeout:
-            b = _get(STOCK_PATH)
-            if jpeg_ok(b):
-                h = hashlib.md5(b).digest()
-                if h != _seen[0]: _seen[0], _seen[1] = h, time.time(); return b
-                if not new and time.time() - _seen[1] < 2.0: return b   # the same frame, but recent (5 fps source)
-                if time.time() - _seen[1] > 2.0: stock_wake(force=True)   # no new frame for 2 s: the monitor went to sleep
-            time.sleep(0.05)
-        raise RuntimeError("camera: no new picture from the printer (stock camera service asleep?)")
+        try: return _stock_snapshot(timeout, new)
+        except RuntimeError:
+            if not fast_ok(3): raise
+            set_mode("extended", "no stock picture, the fast camera answers: using it"); return _fast_snapshot(timeout)
     raise RuntimeError(f"no camera found on {HOST or '(no printer set up)'} (neither the extended firmware's /webcam nor the stock camera service)")
+
+def _fast_snapshot(timeout):
+    # after a pause the first picture is an old one: 1.2 s after a move it still showed the bed moving in 6 of 8 tries,
+    # the second one never did (2026-12-23)
+    for _ in range(2 if time.time() - _last[0] > 0.3 else 1):
+        b = urllib.request.urlopen(HOST + "/webcam/snapshot.jpg", timeout=timeout).read()
+    _last[0] = time.time()
+    if not jpeg_ok(b): raise RuntimeError("camera returned no picture")
+    return b
+
+def _stock_snapshot(timeout, new):
+    stock_wake(); t0 = time.time()
+    import hashlib
+    while time.time() - t0 < timeout:
+        b = _get(STOCK_PATH)
+        if jpeg_ok(b):
+            h = hashlib.md5(b).digest()
+            if h != _seen[0]: _seen[0], _seen[1] = h, time.time(); return b
+            if not new and time.time() - _seen[1] < 2.0: return b   # the same frame, but recent (5 fps source)
+            if time.time() - _seen[1] > 2.0: stock_wake(force=True)   # no new frame for 2 s: the monitor went to sleep
+        time.sleep(0.05)
+    raise RuntimeError("camera: no new picture from the printer (stock camera service asleep?)")
 
 def picture_lag():
     """seconds the camera picture trails the printer (wait this long after M400 before trusting a frame)"""

@@ -117,6 +117,7 @@
         <div class="btns">
           <button id="gStop" class="danger hidden">Stop</button>
           <button id="gDetails">Show log</button>
+          <button id="gCopy" class="hidden">Copy log</button>
         </div>
         <pre id="gLog" class="log small hidden"></pre>
       </div>
@@ -147,7 +148,7 @@
         <button id="orca1Btn" title="Open in Snapmaker Orca with one filament">Open in Orca (1 color)</button>
       </span>
       <button id="openBtn" title="Open the model's folder">Show folder</button>
-      <button id="expBtn" title="Pack this scan into a .zip to build it on another PC (one with an NVIDIA graphics card, or AMD on Linux)">Export</button>
+      <button id="expBtn" title="Pack this scan into a .zip to build it on another PC (one with an NVIDIA or AMD Radeon graphics card)">Export</button>
       <button id="delBtn" title="Delete this scan with its photos and models">Delete</button>
       <label class="inl">Detail <select id="procDetail"><option value="quick">Quick</option><option value="standard" selected>Standard</option><option value="fine">Fine</option></select></label>
       <label class="inl" title="A black object blends into the black printer behind it, and parts of the model would go missing. Auto: the app looks at the rough shape and adjusts the build.">Dark object <select class="darkObj"><option value="auto">Auto</option><option value="on">Yes</option><option value="off">No</option></select></label>
@@ -252,7 +253,7 @@
               <p class="dim">Community firmware (paxx12), installed like a firmware update. Turn on SSH in its config page (http://&lt;printer&gt;/firmware-config) for the faster scans.</p></div>
             <div class="fwcol"><h4>Stock firmware</h4>
               <ul><li>Scans and builds the same models</li><li>Camera as snapshots, about 5 per second</li><li>Sweeps take longer, no exposure brackets</li></ul>
-              <p class="dim">Nothing to install on the printer.</p></div>
+              <p class="dim">Nothing to install on the printer. With the Bespok3d <i>Camera HW Accel</i> plugin the app uses its fast camera by itself.</p></div>
           </div>
           <p class="dim small">Printer not listed? Check that it is on and on the same network as this PC, or enter its address manually: it is on the printer's screen, in its network settings, or in your router's list of devices.</p>
         </div>
@@ -292,7 +293,7 @@
   <div class="jobs-wrap">
     <div class="card job-list"><h3>Jobs</h3><div id="jobList"></div></div>
     <div class="card job-log">
-      <div class="viewer-bar"><h3 id="logTitle">Log</h3><span class="spacer"></span><button id="stopBtn" class="danger hidden">Stop</button></div>
+      <div class="viewer-bar"><h3 id="logTitle">Log</h3><span class="spacer"></span><button id="copyLog" class="small">Copy log</button><button id="stopBtn" class="danger hidden">Stop</button></div>
       <pre id="jobLog" class="log"></pre>
     </div>
   </div>

@@ -14,7 +14,10 @@ scheme: ~0.56 / ~0.29).
 Brackets (default, 2026-11-17): right after that frame the gain is set to m1 x auto for 0.12 s, restored,
 0.3 s later (the restore overshoots bright ~0.15 s) m2 x auto; the darkest frame (smallest JPEG) in each window is kept if it really is darker
 (ratio < 0.5 + 0.5 m). Measured 2026-12-23: x0.35 shows 0.07..0.24 s after the command (5 frames), x0.14 in ONE frame at
-0.06..0.14 s. The 0.5 s move to the next height lets auto exposure recover before its frame.
+0.06..0.14 s. The auto exposure, still settling after the first bracket, can overwrite the second before any frame
+shows it: over SSH (v4l2-ctl, stock firmware with Bespok3d) the second is sent 3 times (GitHub PR #7, 2026-12-26: x0.14
+kept 6 of 10 sent once, 10 of 10 sent 3 times; /webcam/control still sends it once). The 0.5 s move to the next height
+lets auto exposure recover before its frame.
 Frames are fetched at the end over SSH (full 1080p, ~280 KB each, ~1.3 MB/s Wi-Fi).
 usage: python capture_local_step.py <out> <z_start> <z_end> [--step 1.5] [--park X Y] [--zmin-safe Z]
        [--settle 0.45] [--zspeed 30] [--brackets-gap 0.3] [--brackets 0.35,0.14] [--no-park-move] [--keep-rec]"""
@@ -33,6 +36,7 @@ def main():
     park = (float(a[a.index("--park") + 1]), float(a[a.index("--park") + 2])) if "--park" in a else (135.0, 250.0)
     zsafe = arg(a, "--zmin-safe", 50.0); settle = arg(a, "--settle", 0.45)
     mults = [float(x) for x in arg(a, "--brackets", "").split(",") if x]
+    if mults and not u1io.has_control(): mults = []   # brackets need a way to set the exposure
     fz = 60.0 * min(30.0, max(1.0, arg(a, "--zspeed", 30.0))); gap = arg(a, "--brackets-gap", GAP)
     u1io.require_idle(); th = u1io.toolhead()
     if th["homed_axes"] != "xyz": sys.exit("not homed")
@@ -56,7 +60,7 @@ def main():
                 cur = cc.get(CONTROLS)   # only now: for ~0.4 s after a bracket the auto gain is up to twice too high
                 for q, mm in enumerate(mults):
                     if q and gap > 0: fctx.apply(old); time.sleep(gap)   # old scheme: restore, wait out the overshoot
-                    new, old = exposure_for(cur, mm); tf = u1io.now(); fctx.apply(new); fl.append((mm, tf, u1io.now(), old["analogue_gain"], new["analogue_gain"]))
+                    new, old = exposure_for(cur, mm); tf = u1io.now(); fctx.apply(new, 3 if q else 1); fl.append((mm, tf, u1io.now(), old["analogue_gain"], new["analogue_gain"]))
                     time.sleep(HOLD)
                 fctx.apply(old)
             else:

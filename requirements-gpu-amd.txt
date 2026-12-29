@@ -1,0 +1,11 @@
+# Building the 3D model on Windows (10 or 11) with an AMD Radeon graphics card (AMD's PyTorch for Windows, ROCm 7.2.1). About 2.5 GB.
+# Python 3.12 only (AMD's wheels): setup.ps1 puts these in their own environment, .venv_recon (the build steps use it).
+# ROCm PyTorch shows the card as a "cuda" device, so the build code runs unchanged. 2026-12-25 (a user's RX 9070 XT).
+https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz
+https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl
+https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl
+https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl
+https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl
+# Triton for torch.compile (~2x faster builds); the 3.5 line matches torch 2.9. It finds AMD's SDK in rocm_sdk_devel
+# (tools/gpu.py sets that up) and compiles its launcher with its own TinyCC. If it does not work on a PC, the build falls back to plain PyTorch.
+triton-windows==3.5.1.post24

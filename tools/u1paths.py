@@ -7,7 +7,8 @@
            - env U1_DATA, if set
            - else ROOT itself when ROOT already holds a scans/ folder (a development checkout keeps working as before)
            - else %LOCALAPPDATA%\\U1 Scan Studio (Windows) / ~/.local/share/u1-scan-studio
-Settings (settings.json in DATA): printer_host ("http://<ip>"), camera_mode override ("" = detect).
+Settings (settings.json in DATA): printer_host ("http://<ip>"). (camera_mode is no longer read: since 2026-12-26 the
+camera path is always picked by itself, u1io.detect_camera / snapshot.)
 The environment wins over settings.json (U1_HOST, U1_CAMERA_MODE), so subprocesses started by the app get the
 same values the app uses."""
 import os, json
